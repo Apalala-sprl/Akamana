@@ -1,0 +1,8 @@
+{
+  "files": {
+    "backend/src/lifecycle.rs": { "name": "Renouvellement automatique", "description": "Toutes les heures, refait les certificats marqués à renouveler qui approchent de leur fin." },
+    "backend/src/machine_monitor.rs": { "name": "Surveillance des machines", "description": "Chaque minute, vérifie les ports TLS dus : certificat vu, fin, confiance (auto-signé, reconnu, géré) ; alerte par email ou appel web." },
+    "backend/src/notifier.rs": { "name": "Alertes d'expiration", "description": "Toutes les heures, prévient par email ou appel web des certificats proches de leur fin, sans répéter une alerte récente." },
+    "backend/src/security_monitor.rs": { "name": "Alertes de sécurité", "description": "Chaque minute, repère les événements suspects dans les journaux, les enregistre et les envoie au SIEM configuré." }
+  }
+}

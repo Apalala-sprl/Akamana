@@ -1,0 +1,9 @@
+{
+  "files": {
+    "backend/src/config.rs": { "name": "Réglages du serveur", "description": "Lit au démarrage base, adresse d'écoute, mode de connexion, origines permises et proxys de confiance pour connaître la vraie adresse de l'appelant." },
+    "backend/src/db.rs": { "name": "Préparation de la base", "description": "Se connecte à MariaDB, applique les changements de structure, crée le compte admin initial et les applications de base." },
+    "backend/src/errors.rs": { "name": "Messages d'erreur", "description": "Transforme chaque échec en réponse claire, sans jamais recopier la valeur envoyée dans un message de validation." },
+    "backend/src/main.rs": { "name": "Démarrage du serveur", "description": "Prépare base et autorités, lance les tâches automatiques, ajoute les protections de navigateur et le contrôle d'accès, sert l'interface." },
+    "backend/src/models.rs": { "name": "Forme des données", "description": "Décrit chaque demande et réponse (connexion, certificats, machines, réglages…) avec les règles de validation des champs." }
+  }
+}

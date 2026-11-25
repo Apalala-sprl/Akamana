@@ -1,0 +1,5 @@
+{
+  "files": {
+    "backend/src/routes/mod.rs": { "name": "Porte du dossier des demandes", "description": "Une seule ligne qui rend le fichier des demandes accessible au reste du serveur." }
+  }
+}

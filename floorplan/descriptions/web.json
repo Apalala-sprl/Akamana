@@ -1,0 +1,9 @@
+{
+  "files": {
+    "web/app.js": { "name": "Toute l'interface", "description": "Fait vivre chaque écran (autorités, certificats, machines, déploiements, sauvegardes, réglages) et envoie les demandes au serveur." },
+    "web/i18n-fr.js": { "name": "Dictionnaire français", "description": "Traduit en français les textes anglais de l'interface ; un texte absent reste en anglais." },
+    "web/i18n.js": { "name": "Moteur de traduction", "description": "Remplace à l'affichage les textes de l'écran par leur traduction dans la langue choisie." },
+    "web/index.html": { "name": "Page de l'interface", "description": "Contient tous les écrans et formulaires de l'administration, montrés ou cachés par l'interface." },
+    "web/style.css": { "name": "Apparence", "description": "Couleurs, polices et mise en page, selon la charte Apalala (thème sombre, accent vert citron)." }
+  }
+}

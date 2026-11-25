@@ -1,0 +1,7 @@
+{
+  "files": {
+    "handoff/index.html": { "name": "Maquette de la page", "description": "Version redessinée de la page d'administration, prévue pour remplacer celle de l'interface ; rien ne la charge." },
+    "handoff/preview.html": { "name": "Aperçu de la maquette", "description": "Copie de la maquette à ouvrir seule pour voir le nouveau design." },
+    "handoff/style.css": { "name": "Feuille de style de la maquette", "description": "Apparence redessinée, prévue pour remplacer celle de l'interface." }
+  }
+}

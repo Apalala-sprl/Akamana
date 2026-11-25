@@ -1,0 +1,15 @@
+{
+  "files": {
+    ".gitea/scripts/komodo-deploy.sh": { "name": "Redéploiement via Komodo", "description": "Demande à Komodo de redéployer Akamana ; lancé par les chaînes de mise en ligne test, valid et prod." },
+    ".gitea/scripts/verifier-web.py": { "name": "Contrôles de l'interface", "description": "Vérifie à la construction que l'interface n'a pas d'identifiants, classes ou boutons orphelins entre la page et son code." },
+    "deploy/setup_nginx_gateway.sh": { "name": "Passerelle nginx du labo", "description": "Installe sur s10 la passerelle nginx des applis du labo, avec certificat auto-signé et accès protégé par mot de passe." },
+    "deploy/setup_openclaw_gateway_nginx.sh": { "name": "Passerelle OpenClaw", "description": "Installe une configuration nginx avec TLS et WebSocket pour la passerelle OpenClaw." },
+    "install.ps1": { "name": "Installation Windows", "description": "Installe ou met à jour Akamana en une commande sous Windows : questions, secrets générés, conteneurs démarrés." },
+    "install.sh": { "name": "Installation Linux / macOS", "description": "Installe ou met à jour Akamana en une commande : vérifie Docker, génère les secrets, démarre et attend la réponse." },
+    "scripts/deploy_s10.sh": { "name": "Déploiement sur s10", "description": "Copie le dépôt sur s10 par rsync et y reconstruit les conteneurs avec podman-compose." },
+    "scripts/entrypoint-akamana.sh": { "name": "Démarrage du conteneur", "description": "Lance ensemble le serveur et nginx dans le conteneur, comme une seule unité." },
+    "scripts/install_gitlab_s10.sh": { "name": "Installation de GitLab sur s10", "description": "Installe GitLab sur s10 ; sans lien avec Akamana lui-même." },
+    "scripts/install_or_update.sh": { "name": "Installer ou mettre à jour", "description": "Installe ou met à jour Akamana sur un hôte en posant des questions (dossiers, réglages) dans le terminal." },
+    "scripts/prepare_host_storage.sh": { "name": "Préparer les dossiers de l'hôte", "description": "Crée les dossiers de configuration et de données sur l'hôte avec les bons droits." }
+  }
+}

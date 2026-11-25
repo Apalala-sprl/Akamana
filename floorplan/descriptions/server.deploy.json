@@ -1,0 +1,7 @@
+{
+  "files": {
+    "backend/src/addons.rs": { "name": "Modèles d'intégration", "description": "Charge depuis un dossier les modèles décrivant comment se connecter à un service (nginx, Apache…) et où poser les fichiers." },
+    "backend/src/deploy.rs": { "name": "Déploiement par SSH", "description": "Se connecte au serveur, écrit certificat, chaîne complète et clé (avec sudo si besoin), recharge le service, ou lance certbot à distance." },
+    "backend/src/ssh_hostkey.rs": { "name": "Clé d'hôte épinglée", "description": "Retient la clé d'un serveur à la première connexion et refuse toute connexion si elle change ensuite." }
+  }
+}

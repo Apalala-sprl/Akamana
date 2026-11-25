@@ -1,0 +1,7 @@
+{
+  "files": {
+    "backend/src/auth.rs": { "name": "Contrôle d'accès", "description": "Vérifie mots de passe, jetons de connexion et d'accès, rôles et portées, limite les tentatives et accepte les jetons d'un fournisseur d'identité externe." },
+    "backend/src/mfa.rs": { "name": "Codes de double vérification", "description": "Fabrique et vérifie les codes TOTP à 6 chiffres, le lien à scanner et les codes de secours à usage unique." },
+    "backend/src/passkey.rs": { "name": "Passkeys", "description": "Active les clés d'accès quand l'opérateur les a configurées et explique en clair pourquoi une tentative échoue." }
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "floorplan/architecture@1",
+  "audience": "everyone",
+  "project": {
+    "name": "Akamana",
+    "summary": "PKI auto-hébergée pour le labo : autorité de certification interne (racine, intermédiaire, feuilles), clés et certificats TLS et SSH, liste de révocation, inventaire et surveillance des machines, déploiement des certificats par SSH, sauvegardes chiffrées et journal d'audit. Un seul serveur Rust (Axum + SQLx + OpenSSL) sur MariaDB sert à la fois les demandes sous /api/v1 et l'interface web.",
+    "entrypoints": ["backend/src/main.rs", "web/app.js"]
+  },
+  "nodes": [
+    { "id": "web", "label": "Interface web", "kind": "ui", "summary": "L'écran d'administration : connexion, autorités, certificats TLS et SSH, machines, déploiements, sauvegardes, utilisateurs et réglages, avec la traduction française chargée à l'exécution.", "paths": ["web"] },
+    { "id": "server", "label": "Serveur Akamana", "kind": "service", "summary": "Le serveur unique : il reçoit les demandes de l'interface et des programmes munis d'un jeton, vérifie qui appelle, signe les certificats, déploie, surveille et sauvegarde.", "paths": ["backend/src"] },
+    { "id": "server.routes", "parent": "server", "label": "Toutes les demandes", "kind": "feature", "summary": "Le point d'entrée de chaque demande (122 adresses : connexion, autorités, TLS, SSH, révocation, machines, applications, déploiements, sauvegardes, journaux, réglages), concentré dans un seul fichier géant.", "paths": ["backend/src/routes"] },
+    { "id": "server.access", "parent": "server", "label": "Connexion et sécurité des comptes", "kind": "feature", "summary": "Mots de passe, jetons de connexion et jetons d'accès pour programmes à portée limitée, rôles, limite des tentatives, double vérification (TOTP, codes de secours) et passkeys ; sait aussi accepter une connexion d'un fournisseur d'identité externe.", "paths": ["backend/src/auth.rs", "backend/src/mfa.rs", "backend/src/passkey.rs"] },
+    { "id": "server.pki", "parent": "server", "label": "Autorité de certification", "kind": "feature", "summary": "Crée et garde la racine et les autorités SSH, génère les clés, signe les certificats TLS et SSH, chiffre les clés privées stockées et produit la liste de révocation.", "paths": ["backend/src/crypto.rs"] },
+    { "id": "server.deploy", "parent": "server", "label": "Déploiement sur les machines", "kind": "feature", "summary": "Pousse certificats, chaînes et clés sur les serveurs par SSH (avec élévation de droits si nécessaire), en vérifiant la clé d'hôte déjà connue, et lit les modèles d'intégration (nginx, Apache…).", "paths": ["backend/src/deploy.rs", "backend/src/addons.rs", "backend/src/ssh_hostkey.rs"] },
+    { "id": "server.jobs", "parent": "server", "label": "Tâches automatiques", "kind": "worker", "summary": "Tournent seules en arrière-plan : renouvellement automatique, alertes d'expiration par email ou appel web, surveillance TLS des machines et alertes de sécurité vers le SIEM.", "paths": ["backend/src/lifecycle.rs", "backend/src/notifier.rs", "backend/src/machine_monitor.rs", "backend/src/security_monitor.rs"] },
+    { "id": "server.backup", "parent": "server", "label": "Sauvegardes", "kind": "feature", "summary": "Exporte et restaure toute la base dans un fichier chiffré, en garde des copies locales et les envoie vers un dossier monté ou un serveur SFTP.", "paths": ["backend/src/backup.rs", "backend/src/backup_crypto.rs", "backend/src/backup_remote.rs"] },
+    { "id": "server.base", "parent": "server", "label": "Démarrage et socle", "kind": "library", "summary": "Lance le serveur, ajoute les protections de navigateur, lit les réglages, prépare la base (changements, compte admin, applications de base) et définit la forme de toutes les données.", "paths": ["backend/src/main.rs", "backend/src/config.rs", "backend/src/db.rs", "backend/src/errors.rs", "backend/src/models.rs"] },
+    { "id": "migrations", "label": "Structure de la base", "kind": "data", "summary": "Les 28 changements successifs de la base : inventaire, autorités, révocation, surveillance, jetons d'accès, certificats SSH, sauvegardes, double vérification, épinglage des clés d'hôte.", "paths": ["backend/migrations"] },
+    { "id": "ops", "label": "Installation et mise en ligne", "kind": "script", "summary": "Scripts d'installation en une commande (Linux, macOS, Windows), démarrage du conteneur, préparation de l'hôte, déploiement sur s10, passerelles nginx et vérifications de la chaîne de mise en ligne.", "paths": ["install.sh", "install.ps1", "scripts", "deploy", ".gitea/scripts"] },
+    { "id": "handoff", "label": "Maquettes (hors git)", "kind": "ui", "summary": "Maquettes HTML et CSS d'une refonte de l'interface, posées dans un dossier non suivi par git ; rien ne les charge.", "paths": ["handoff"] },
+    { "id": "mariadb", "label": "MariaDB", "kind": "external", "summary": "La base où sont rangés autorités, clés chiffrées, certificats, machines, réglages et journaux.", "packages": ["cargo:sqlx"] },
+    { "id": "hosts", "label": "Serveurs gérés (SSH)", "kind": "external", "summary": "Les machines du labo sur lesquelles Akamana dépose certificats et clés, lance certbot ou pousse la page de déploiement.", "packages": ["cargo:russh", "cargo:russh_keys"] },
+    { "id": "smtp", "label": "Serveur email", "kind": "external", "summary": "Envoie les alertes d'expiration et les liens de réinitialisation de mot de passe.", "packages": ["cargo:lettre"] },
+    { "id": "webhooks", "label": "Appels web sortants (SIEM, alertes)", "kind": "external", "summary": "Adresses configurées dans les réglages : SIEM pour les événements de sécurité, messages d'expiration et de surveillance envoyés à une adresse choisie." },
+    { "id": "idp", "label": "Fournisseur d'identité (OIDC)", "kind": "external", "summary": "Fournisseur de connexion externe facultatif : Akamana lit ses clés publiques pour accepter ses jetons." }
+  ],
+  "edges": [
+    { "from": "server", "to": "mariadb", "kind": "data", "label": "lit / écrit", "description": "Toutes les données, y compris les clés privées chiffrées, sont dans MariaDB." },
+    { "from": "migrations", "to": "mariadb", "kind": "config", "label": "structure", "description": "Appliquées au démarrage du serveur." },
+    { "from": "server.deploy", "to": "hosts", "kind": "rpc", "label": "SSH", "description": "Dépose certificats, chaînes et clés, recharge le service, lance certbot." },
+    { "from": "server.backup", "to": "hosts", "kind": "rpc", "label": "SFTP", "description": "Copie hors machine des sauvegardes chiffrées et publication de la liste de révocation." },
+    { "from": "server.jobs", "to": "smtp", "kind": "call", "label": "alertes email", "description": "Alertes d'expiration des certificats." },
+    { "from": "server.jobs", "to": "webhooks", "kind": "http", "label": "SIEM / webhooks", "description": "Événements de sécurité et alertes d'expiration ou de surveillance." },
+    { "from": "server.access", "to": "idp", "kind": "http", "label": "clés publiques", "description": "Télécharge les clés publiques du fournisseur d'identité pour vérifier ses jetons." },
+    { "from": "server.jobs", "to": "server.pki", "kind": "call", "label": "renouvelle", "description": "Le renouvellement automatique signe de nouveaux certificats." }
+  ],
+  "annotations": [
+    { "path": "backend/src/routes/api.rs", "note": "Fichier géant (près de 9 000 lignes) : les 122 demandes et beaucoup de logique métier y vivent ensemble. Toute modification y est risquée.", "tags": ["hotspot"] },
+    { "path": "web/app.js", "note": "Toute l'interface dans un seul fichier de plus de 6 000 lignes.", "tags": ["hotspot"] }
+  ],
+  "flows": [
+    { "id": "emettre", "title": "Émettre un certificat TLS", "steps": [
+      { "node": "web/app.js", "note": "L'admin remplit le formulaire de certificat (nom, SAN, durée)." },
+      { "node": "backend/src/routes/api.rs", "note": "Le serveur vérifie le rôle ou le scope tls:issue." },
+      { "node": "server.pki", "note": "Une clé est générée et signée par l'autorité ; la clé privée est chiffrée." },
+      { "node": "mariadb", "note": "Le certificat et sa clé chiffrée sont rangés, et l'action entre dans le journal d'audit." }
+    ]},
+    { "id": "deployer", "title": "Déployer sur un serveur", "steps": [
+      { "node": "web/app.js", "note": "L'admin lance le déploiement d'une application sur une machine." },
+      { "node": "backend/src/routes/api.rs", "note": "Le serveur crée un travail de déploiement." },
+      { "node": "server.deploy", "note": "Il vérifie la clé d'hôte SSH, puis écrit certificat, chaîne complète et clé." },
+      { "node": "hosts", "note": "Le serveur cible recharge son service web avec le nouveau certificat." }
+    ]},
+    { "id": "surveiller", "title": "Surveillance et alertes", "steps": [
+      { "node": "server.jobs", "note": "En arrière-plan, les ports TLS des machines sont vérifiés et les expirations calculées." },
+      { "node": "smtp", "note": "Une alerte email part quand un certificat approche de sa fin." },
+      { "node": "server.jobs", "note": "Les événements de sécurité sont aussi repérés." },
+      { "node": "webhooks", "note": "Ils sont envoyés au SIEM configuré." }
+    ]}
+  ],
+  "tour": [
+    { "node": "web", "title": "Ce qu'est Akamana", "note": "Une autorité de certification maison pour le labo : elle fabrique, range, déploie et surveille les certificats TLS et SSH. Voici l'écran d'administration." },
+    { "node": "server.routes", "title": "Toutes les demandes", "note": "Chaque action de l'écran arrive ici. Attention : tout est dans un seul très gros fichier." },
+    { "node": "server.pki", "title": "L'autorité de certification", "note": "Le cœur cryptographique : racine, signatures, clés privées chiffrées, révocation." },
+    { "node": "server.deploy", "title": "Le déploiement", "note": "Akamana pousse lui-même les certificats sur les serveurs, par SSH." },
+    { "node": "server.jobs", "title": "Les tâches automatiques", "note": "Renouvellement, alertes, surveillance et SIEM tournent seuls." },
+    { "node": "mariadb", "title": "La base", "note": "Tout est rangé dans MariaDB ; la clé de chiffrement des clés privées est dans les réglages, à sauvegarder." },
+    { "node": "backend/src/routes/api.rs", "title": "Le fichier central", "note": "Le fichier à connaître : toutes les demandes y sont décrites." }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "updatedAt": "2026-11-24T23:35:00Z",
+  "tasks": [
+    {
+      "title": "Déploiement nginx réparé",
+      "request": "",
+      "summary": "Dernier commit (25/11) : le fichier « chaîne » contient désormais partout la chaîne complète (feuille puis émetteurs), nginx reçoit certificat et chaîne à des chemins distincts, le plan de déploiement propose chaque fichier à télécharger, et l'export PKCS#12 suit les mêmes règles que l'export de clé.",
+      "items": [
+        { "ref": "backend/src/deploy.rs", "change": "changed", "note": "Écrit une chaîne complète et une seule fois quand deux fichiers partagent le même chemin ; c'était la cause du refus de démarrer de nginx." },
+        { "ref": "backend/src/db.rs", "change": "changed", "note": "L'application nginx de base reçoit des chemins distincts pour certificat et chaîne, et l'ancienne valeur est corrigée si elle n'a pas été modifiée." },
+        { "ref": "GET /api/v1/certificates/tls/:id/export", "change": "changed", "note": "Le PKCS#12, qui contient la clé privée, exige maintenant un humain d'un rôle TLS et laisse une trace d'audit." },
+        { "ref": "POST /api/v1/integrations/plan", "change": "changed", "note": "Le plan de déploiement liste chaque fichier sous le nom qu'il aura sur le serveur, avec DER et PKCS#12." },
+        { "ref": "web/app.js", "change": "changed", "note": "Fichiers téléchargeables dans le plan, nom commun ajouté par défaut aux SAN, bandeaux d'erreur vides masqués." }
+      ]
+    },
+    {
+      "title": "Revue de sécurité du 20/11",
+      "request": "",
+      "summary": "Commit du 20/11 : 23 demandes sans contrôle de rôle ou de portée corrigées, export de clé privée réservé aux humains d'un rôle de gestion avec audit, clé d'hôte SSH désormais épinglée, failles d'injection dans l'interface fermées. Le modèle de menaces (docs) est encore modifié sans commit, et des maquettes de refonte attendent dans handoff/ (hors git).",
+      "items": [
+        { "ref": "backend/src/ssh_hostkey.rs", "change": "new", "note": "Nouveau : retient la clé d'un serveur à la première connexion et refuse si elle change, pour qu'un intercepteur ne reçoive plus les clés déployées." },
+        { "ref": "backend/migrations/028_ssh_host_keys.sql", "change": "new", "note": "Ajoute la liste des clés d'hôte retenues." },
+        { "ref": "GET /api/v1/ssh/host-keys", "change": "new", "note": "Montre les clés d'hôte retenues ; leur retrait est réservé à l'admin complet et tracé." },
+        { "ref": "GET /api/v1/certificates/tls/:id/export/private", "change": "changed", "note": "N'importe quel jeton ou auditeur pouvait télécharger une clé exportable ; c'est maintenant réservé aux humains d'un rôle de gestion, avec audit." },
+        { "ref": "backend/src/routes/api.rs", "change": "changed", "note": "Les lectures d'inventaire vérifient maintenant le rôle ou la portée annoncés dans la description officielle." },
+        { "ref": "handoff", "change": "new", "note": "Maquettes de refonte de l'interface, non suivies par git et branchées nulle part." }
+      ]
+    }
+  ]
+}

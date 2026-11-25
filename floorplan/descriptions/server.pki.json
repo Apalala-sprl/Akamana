@@ -1,0 +1,5 @@
+{
+  "files": {
+    "backend/src/crypto.rs": { "name": "Moteur cryptographique", "description": "Génère clés et certificats TLS et SSH, signe avec racines et autorités SSH, chiffre les clés privées, fabrique jetons et liste de révocation." }
+  }
+}
