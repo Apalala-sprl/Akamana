@@ -16,5 +16,6 @@
 - [x] T14 `docs/api_reference.md` : réponse de `POST /users/me/password`, intermédiaire réservé à un humain (fait avec la spec 004, OpenAPI compris pour `cert_level`)
 - [x] T15 Test (s10) : `TRUSTED_PROXY_IPS=127.0.0.1,172.30.0.1` dans `config/akamana.env` (sauvegarde `.bak-20261207`), stack redéployée le 2026-12-07 ; le journal porte l’adresse réelle du client et ignore un `X-Forwarded-For` forgé
 - [ ] T16 Vérification sur Test : migration 030 appliquée, connexion, changement de mot de passe, émission d'un certificat par jeton
-- [ ] T17 Validation par Emmanuel, `TRUSTED_PROXY_IPS` de Valid et Prod, puis promotion (Emmanuel seul)
+- [x] T17a `TRUSTED_PROXY_IPS=127.0.0.1,172.28.0.10` écrit dans le fichier d’environnement de Valid (s14) et de Prod (s13) le 2026-12-07, sauvegardes `.bak-20261207` ; conteneurs non redéployés, le réglage s’applique à la prochaine promotion
+- [ ] T17 Validation par Emmanuel, puis promotion Valid / Prod (Emmanuel seul)
 - [ ] T18 Failles laissées ouvertes : liste remise à Emmanuel hors dépôt, à planifier
