@@ -4475,7 +4475,10 @@ function showAcmeKeyCommands(k) {
     `sudo certbot certonly --standalone --server ${k.directory_url} \\\n` +
     `  --eab-kid ${k.id} \\\n  --eab-hmac-key ${k.hmac_key} \\\n` +
     `  --agree-tos --register-unsafely-without-email ${names}`;
+  // acme.sh refuse « sudo acme.sh » (hors --force) : on ouvre d'abord un shell root.
   el("acme-cmd-acmesh").textContent =
+    `sudo -i
+` +
     `acme.sh --register-account --server ${k.directory_url} \\\n` +
     `  --eab-kid ${k.id} \\\n  --eab-hmac-key ${k.hmac_key}\n` +
     `acme.sh --issue --standalone --server ${k.directory_url} ${names}`;

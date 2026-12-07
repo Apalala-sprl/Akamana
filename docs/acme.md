@@ -57,9 +57,10 @@ sudo REQUESTS_CA_BUNDLE=/path/to/root.pem certbot certonly --standalone \
   --agree-tos --register-unsafely-without-email -d web01.example.com
 ```
 
-acme.sh:
+acme.sh (as root: it refuses `sudo acme.sh`, so open a root shell first):
 
 ```
+sudo -i
 acme.sh --register-account --server https://<akamana host>/acme/directory \
   --eab-kid <key id> --eab-hmac-key <hmac key> --ca-bundle /path/to/root.pem
 acme.sh --issue --standalone --server https://<akamana host>/acme/directory \

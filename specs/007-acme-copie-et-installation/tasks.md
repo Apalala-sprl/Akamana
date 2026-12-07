@@ -6,5 +6,6 @@
 - [x] T4 Interface : case « Install on the machine now », compte rendu, dictionnaire français
 - [x] T5 Test unitaire de la commande certbot (citation des valeurs) ; fmt, clippy, 72 tests
 - [x] T6 `docs/acme.md`
+- [x] T6b Bloc acme.sh : `sudo -i` en première ligne (acme.sh refuse `sudo acme.sh`), doc alignée ; non essayé avec un vrai acme.sh
 - [ ] T7 Essai sur Test : installation par SSH sur une machine avec identifiant rattaché (non fait)
 - [ ] T8 Validation par Emmanuel, puis promotion Valid / Prod (Emmanuel seul)

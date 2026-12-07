@@ -16,7 +16,8 @@ commande avec `sudo`.
 
 1. Chaque bloc de commandes de la clé créée (certbot, acme.sh, autres clients) a un
    bouton « Copy ».
-2. La commande certbot proposée commence par `sudo`.
+2. La commande certbot proposée commence par `sudo`. Le bloc acme.sh commence par `sudo -i`
+   (demande du 07/12) : acme.sh refuse `sudo acme.sh`, il faut un shell root.
 3. À la création d'une clé, une case « Install on the machine now » fait lancer
    certbot sur la machine par Akamana, en SSH, avec l'identifiant rattaché à la
    machine (`sudo -n`, sauf connexion en root).
