@@ -1,7 +1,16 @@
 {
   "files": {
-    "backend/src/backup.rs": { "name": "Sauvegarde et restauration", "description": "Exporte toute la base, la chiffre, garde les copies locales selon le rythme réglé, et restaure depuis un fichier envoyé." },
-    "backend/src/backup_crypto.rs": { "name": "Chiffrement des sauvegardes", "description": "Compresse et chiffre une sauvegarde par phrase secrète ou pour des clés publiques destinataires, et la déchiffre." },
-    "backend/src/backup_remote.rs": { "name": "Copie hors machine", "description": "Envoie un fichier vers un dossier monté ou un serveur SFTP, et teste qu'on peut y écrire." }
+    "backend/src/backup.rs": {
+      "name": "Sauvegarde et restauration",
+      "description": "Exporte toute la base, la chiffre, garde les copies locales selon le rythme réglé, et restaure depuis un fichier envoyé — en refusant, sauf confirmation, une sauvegarde qui ne vient pas de cette instance."
+    },
+    "backend/src/backup_crypto.rs": {
+      "name": "Chiffrement des sauvegardes",
+      "description": "Compresse et chiffre une sauvegarde par phrase secrète ou pour des clés publiques destinataires, la déchiffre, et y appose la marque qui prouve qu'elle vient de cette instance."
+    },
+    "backend/src/backup_remote.rs": {
+      "name": "Copie hors machine",
+      "description": "Envoie un fichier vers un dossier monté ou un serveur SFTP, et teste qu'on peut y écrire."
+    }
   }
 }

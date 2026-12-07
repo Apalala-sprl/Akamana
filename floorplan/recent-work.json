@@ -1,29 +1,95 @@
 {
-  "updatedAt": "2026-11-24T23:35:00Z",
+  "updatedAt": "2026-12-07T07:00:00Z",
   "tasks": [
     {
-      "title": "Déploiement nginx réparé",
-      "request": "",
-      "summary": "Dernier commit (25/11) : le fichier « chaîne » contient désormais partout la chaîne complète (feuille puis émetteurs), nginx reçoit certificat et chaîne à des chemins distincts, le plan de déploiement propose chaque fichier à télécharger, et l'export PKCS#12 suit les mêmes règles que l'export de clé.",
+      "title": "Audit de sécurité",
+      "request": "analyse l'architecture, le code, les fonctions d'akamana, trouve les failles et fixe les",
+      "summary": "18 failles corrigées et déployées sur Test : clés privées lisibles par un simple lecteur, autorité créée par jeton, sessions qui survivaient au compte, escalade par groupe externe, adresse du client falsifiable, commandes injectables. Valid et Prod attendent la promotion.",
       "items": [
-        { "ref": "backend/src/deploy.rs", "change": "changed", "note": "Écrit une chaîne complète et une seule fois quand deux fichiers partagent le même chemin ; c'était la cause du refus de démarrer de nginx." },
-        { "ref": "backend/src/db.rs", "change": "changed", "note": "L'application nginx de base reçoit des chemins distincts pour certificat et chaîne, et l'ancienne valeur est corrigée si elle n'a pas été modifiée." },
-        { "ref": "GET /api/v1/certificates/tls/:id/export", "change": "changed", "note": "Le PKCS#12, qui contient la clé privée, exige maintenant un humain d'un rôle TLS et laisse une trace d'audit." },
-        { "ref": "POST /api/v1/integrations/plan", "change": "changed", "note": "Le plan de déploiement liste chaque fichier sous le nom qu'il aura sur le serveur, avec DER et PKCS#12." },
-        { "ref": "web/app.js", "change": "changed", "note": "Fichiers téléchargeables dans le plan, nom commun ajouté par défaut aux SAN, bandeaux d'erreur vides masqués." }
+        {
+          "ref": "backend/src/auth.rs",
+          "change": "changed",
+          "note": "Relit le rôle en base à chaque demande et coupe les sessions après un changement de mot de passe : un compte supprimé ou rétrogradé perdait son accès trop tard."
+        },
+        {
+          "ref": "backend/src/config.rs",
+          "change": "changed",
+          "note": "Retient la vraie adresse du client derrière les proxys déclarés ; avant, n'importe qui pouvait choisir l'adresse inscrite au journal et échapper au verrouillage."
+        },
+        {
+          "ref": "backend/src/main.rs",
+          "change": "changed",
+          "note": "Inscrit maintenant au journal les tentatives d'accès refusées, qui ne laissaient aucune trace."
+        },
+        {
+          "ref": "backend/src/mfa.rs",
+          "change": "changed",
+          "note": "Un code de double vérification ne sert plus qu'une fois : il pouvait être rejoué pendant sa minute de validité."
+        },
+        {
+          "ref": "backend/src/routes/api.rs",
+          "change": "changed",
+          "note": "La clé privée n'est plus montrée qu'à un administrateur connecté, un jeton ne crée plus d'autorité, et lier un certificat ou un identifiant à une machine est contrôlé."
+        },
+        {
+          "ref": "backend/src/deploy.rs",
+          "change": "changed",
+          "note": "Contrôle les options passées à certbot et refuse de déployer une autorité : ces champs permettaient de glisser une commande exécutée sur le serveur distant."
+        },
+        {
+          "ref": "backend/src/backup.rs",
+          "change": "changed",
+          "note": "Refuse une sauvegarde contenant des commandes et lance l'outil de restauration sans les secrets du service : restaurer un fichier piégé pouvait exécuter du code."
+        },
+        {
+          "ref": "backend/migrations/030_session_revocation_totp_replay.sql",
+          "change": "new",
+          "note": "Ajoute ce qu'il faut retenir pour couper les sessions et refuser un code déjà utilisé."
+        }
       ]
     },
     {
-      "title": "Revue de sécurité du 20/11",
-      "request": "",
-      "summary": "Commit du 20/11 : 23 demandes sans contrôle de rôle ou de portée corrigées, export de clé privée réservé aux humains d'un rôle de gestion avec audit, clé d'hôte SSH désormais épinglée, failles d'injection dans l'interface fermées. Le modèle de menaces (docs) est encore modifié sans commit, et des maquettes de refonte attendent dans handoff/ (hors git).",
+      "title": "Points restants de l'audit",
+      "request": "Oui, corrige-les",
+      "summary": "Les points laissés ouverts sont corrigés sur Test : installation de la racine vérifiée par empreinte, sauvegardes marquées, erreurs internes masquées, clé contrôlée à l'import. Restent ouverts : conteneur en root, format des secrets chiffrés, rotation de la clé maîtresse.",
       "items": [
-        { "ref": "backend/src/ssh_hostkey.rs", "change": "new", "note": "Nouveau : retient la clé d'un serveur à la première connexion et refuse si elle change, pour qu'un intercepteur ne reçoive plus les clés déployées." },
-        { "ref": "backend/migrations/028_ssh_host_keys.sql", "change": "new", "note": "Ajoute la liste des clés d'hôte retenues." },
-        { "ref": "GET /api/v1/ssh/host-keys", "change": "new", "note": "Montre les clés d'hôte retenues ; leur retrait est réservé à l'admin complet et tracé." },
-        { "ref": "GET /api/v1/certificates/tls/:id/export/private", "change": "changed", "note": "N'importe quel jeton ou auditeur pouvait télécharger une clé exportable ; c'est maintenant réservé aux humains d'un rôle de gestion, avec audit." },
-        { "ref": "backend/src/routes/api.rs", "change": "changed", "note": "Les lectures d'inventaire vérifient maintenant le rôle ou la portée annoncés dans la description officielle." },
-        { "ref": "handoff", "change": "new", "note": "Maquettes de refonte de l'interface, non suivies par git et branchées nulle part." }
+        {
+          "ref": "backend/src/backup_crypto.rs",
+          "change": "changed",
+          "note": "Chaque sauvegarde porte une marque propre à l'instance ; sans elle, quiconque avait une clé publique destinataire pouvait fabriquer une sauvegarde acceptée."
+        },
+        {
+          "ref": "backend/src/errors.rs",
+          "change": "changed",
+          "note": "Le détail d'une panne interne va au journal et non plus à l'écran de l'utilisateur ; les échecs sur un serveur distant gardent leur explication."
+        },
+        {
+          "ref": "backend/src/crypto.rs",
+          "change": "changed",
+          "note": "Garde la liste de révocation quelques secondes au lieu de la signer à chaque demande anonyme, ce qui permettait de surcharger le service."
+        },
+        {
+          "ref": "web/app.js",
+          "change": "changed",
+          "note": "La commande d'installation de la racine vérifie l'empreinte du fichier, et une sauvegarde d'origine inconnue demande une confirmation avant restauration."
+        },
+        {
+          "ref": "backend/src/backup_remote.rs",
+          "change": "changed",
+          "note": "Une durée de conservation à zéro n'efface plus la sauvegarde qui vient d'être envoyée."
+        }
+      ]
+    },
+    {
+      "title": "Dates et révocation unique",
+      "request": "dans akamana je ne vois pas les dates d'émission des certificats. Il faudrait ajouter cela à l'application.",
+      "summary": "L'arbre des certificats montre les dates d'émission et d'expiration et le numéro de série ; un certificat ne se révoque plus qu'une fois (les doublons de la liste de révocation sont nettoyés).",
+      "items": [
+        {
+          "ref": "backend/migrations/029_crl_unique_tls_key.sql",
+          "change": "new",
+          "note": "Nettoie les révocations en double puis les rend impossibles : le même certificat figurait quatre fois dans la liste."
+        }
       ]
     }
   ]

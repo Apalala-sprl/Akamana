@@ -1693,6 +1693,14 @@ td .row-actions {
   margin-bottom: 6px;
 }
 .artifact-head h5 { margin: 0; }
+/* Les artefacts du plan de déploiement (commandes, PEM, autres formats,
+   avertissements) s'empilent dans un même corps de carte : sans cet écart
+   leurs cadres se touchaient. `min-width: 0` empêche un long PEM d'élargir
+   la grille au lieu de défiler dans son cadre. */
+#deploy-artifacts { display: grid; gap: 12px; }
+#deploy-artifacts > * { min-width: 0; }
+#deploy-artifacts:empty,
+#deploy-summary:empty { display: none; }
 
 /* --- Journaux --- */
 .log-card {

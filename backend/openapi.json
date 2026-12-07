@@ -132,7 +132,7 @@
           "valid_from": { "type": "string", "format": "date-time", "description": "Issued (notBefore), UTC" },
           "valid_to": { "type": "string", "format": "date-time", "description": "Expires (notAfter), UTC" },
           "cert_pem": { "type": "string" },
-          "private_key_pem": { "type": "string", "description": "The private key PEM when export is allowed, otherwise the literal `not published`." },
+          "private_key_pem": { "type": "string", "description": "The private key PEM only for a signed-in TLS administrator on a certificate whose export is allowed (each read is audited). API tokens and auditors always get the literal `not published`: the key is returned once, by the issuing call." },
           "allow_private_key_export": { "type": "boolean" }
         }
       },
