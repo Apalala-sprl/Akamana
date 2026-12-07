@@ -671,4 +671,5 @@ window.i18n.ajouter({
   /* ── Arbre des certificats TLS : dates et numéro de série ─────── */
   "Issued": "Émis le",
   "Serial": "Série",
+  "This certificate is already revoked.": "Ce certificat est déjà révoqué.",
 });

@@ -43,6 +43,7 @@ pub async fn run_migrations(pool: &MySqlPool) -> Result<(), AppError> {
         include_str!("../migrations/026_crl_entries_standalone.sql"),
         include_str!("../migrations/027_monitor_cert_trust.sql"),
         include_str!("../migrations/028_ssh_host_keys.sql"),
+        include_str!("../migrations/029_crl_unique_tls_key.sql"),
     ];
 
     for migration_sql in migrations {

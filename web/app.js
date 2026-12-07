@@ -2274,7 +2274,8 @@ function renderDetails() {
   el("act-export-public").disabled = false;
   el("act-export-private").disabled = !s.allow_private_key_export;
   el("act-renew").disabled = state.tab !== "tls";
-  el("act-revoke").disabled = false;
+  // Un certificat déjà révoqué ne se révoque pas deux fois (l'API répond 409).
+  el("act-revoke").disabled = Boolean(s.is_revoked);
   if (state.tab === "tls") {
     el("cert-title").textContent = s.common_name;
     el("cert-subtitle").textContent = s.machine_names || `${s.machine_name || ""} ${s.ip_address || ""}`.trim();
@@ -4346,6 +4347,12 @@ async function runCertAction(label, fn) {
       }
     }
   } catch (err) {
+    if (err.status === 409 && err.message === "certificate already revoked") {
+      // Phrase fixe, nœud texte seul : i18n.js la traduit.
+      el("cert-action-status").textContent = "This certificate is already revoked.";
+      await refreshAll().catch(() => {});
+      return;
+    }
     el("cert-action-status").textContent = `${label} failed: ${err.message}`;
   }
 }

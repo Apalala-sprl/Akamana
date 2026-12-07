@@ -9,3 +9,4 @@ plus anciennes sont dans git et Gitea.
 | Date | Demande | Spec | Statut |
 |------|---------|------|--------|
 | 2026-12-07 | Afficher les dates d'émission et d'expiration (et le numéro de série) des certificats TLS dans la liste et l'arbre : deux certificats `ai.apalala.be` étaient indiscernables au moment de révoquer l'ancien. | [001](../../specs/001-dates-certificats-tls/spec.md) | Poussée sur Test (s10), non vérifiée ; Valid / Prod non promues |
+| 2026-12-07 | Un certificat déjà révoqué pouvait l'être de nouveau : 4 entrées de CRL pour l'ancien `ai.apalala.be` en prod. Refuser (409), contrainte d'unicité en base après dédoublonnage, bouton Révoquer désactivé, CRL X.509 sans doublon. | [002](../../specs/002-revocation-unique/spec.md) | Poussée sur Test (s10), non vérifiée ; Valid / Prod non promues |

@@ -19,6 +19,10 @@ pub enum AppError {
     Validation(String),
     #[error("too many requests: {0}")]
     TooManyRequests(String),
+    /// 409 : l'opération contredit l'état actuel de la ressource (révoquer un
+    /// certificat déjà révoqué, par exemple).
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("database failure")]
     Database(#[from] sqlx::Error),
     #[error("internal error: {0}")]
@@ -45,6 +49,7 @@ impl IntoResponse for AppError {
             Self::NotFound => (StatusCode::NOT_FOUND, "resource not found".to_string()),
             Self::Validation(m) => (StatusCode::BAD_REQUEST, m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
+            Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::Database(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "database operation failed".to_string(),
@@ -113,5 +118,17 @@ fn contrainte(err: &validator::ValidationError) -> String {
         "url" => "must be a valid URL".to_string(),
         "required" => "is required".to_string(),
         autre => autre.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+    use axum::{http::StatusCode, response::IntoResponse};
+
+    #[test]
+    fn conflict_maps_to_409() {
+        let resp = AppError::Conflict("certificate already revoked".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
     }
 }

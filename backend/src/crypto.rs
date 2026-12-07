@@ -1457,6 +1457,38 @@ pub async fn crl_cdp_url(pool: &MySqlPool, root_id: i32) -> Option<String> {
     Some(format!("{}/crl/{}.crl", base.trim_end_matches('/'), root_id).to_lowercase())
 }
 
+/// Une série n'apparaît qu'une fois dans la CRL X.509, à sa date de
+/// révocation la plus ancienne. Avant la migration 029, un double clic sur
+/// « Révoquer » ajoutait une entrée par clic. La clé de dédoublonnage ignore
+/// la casse, un préfixe `0x` et les zéros de tête : c'est le même entier.
+pub(crate) fn dedup_crl_rows(
+    rows: Vec<(String, chrono::NaiveDateTime)>,
+) -> Vec<(String, chrono::NaiveDateTime)> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out: Vec<(String, chrono::NaiveDateTime)> = Vec::with_capacity(rows.len());
+    for (serial, at) in rows {
+        let key = serial
+            .trim()
+            .trim_start_matches("0x")
+            .trim_start_matches('0')
+            .to_ascii_uppercase();
+        match seen.get(&key) {
+            Some(&i) => {
+                if let Some(kept) = out.get_mut(i) {
+                    if at < kept.1 {
+                        kept.1 = at;
+                    }
+                }
+            }
+            None => {
+                seen.insert(key, out.len());
+                out.push((serial, at));
+            }
+        }
+    }
+    out
+}
+
 fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, AppError> {
     let clean = hex.trim().trim_start_matches("0x");
     let padded = if clean.len() % 2 == 1 {
@@ -1511,6 +1543,7 @@ pub async fn generate_crl_der(
         .self_signed(&issuer_kp)
         .map_err(|e| AppError::Internal(format!("CRL: issuer setup failed: {e}")))?;
 
+    let rows = dedup_crl_rows(rows);
     let mut revoked = Vec::with_capacity(rows.len());
     for (serial_hex, revoked_at) in rows {
         revoked.push(rcgen::RevokedCertParams {
@@ -1534,6 +1567,37 @@ pub async fn generate_crl_der(
         .signed_by(&issuer_cert, &issuer_kp)
         .map_err(|e| AppError::Internal(format!("CRL signing failed: {e}")))?;
     Ok(crl.der().as_ref().to_vec())
+}
+
+#[cfg(test)]
+mod crl_dedup_tests {
+    use super::dedup_crl_rows;
+
+    fn at(s: &str) -> Option<chrono::NaiveDateTime> {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok()
+    }
+
+    #[test]
+    fn each_serial_appears_once_at_its_earliest_revocation() {
+        let (Some(t1), Some(t2), Some(t3)) = (
+            at("2026-12-07 09:00:02"),
+            at("2026-12-07 09:00:00"),
+            at("2026-12-07 09:00:05"),
+        ) else {
+            panic!("dates de test invalides");
+        };
+        let rows = vec![
+            ("A9C99648029597E262C92A947D08E6AB".to_string(), t1),
+            ("a9c99648029597e262c92a947d08e6ab".to_string(), t2),
+            ("00A9C99648029597E262C92A947D08E6AB".to_string(), t3),
+            ("0BEEF".to_string(), t3),
+        ];
+        let out = dedup_crl_rows(rows);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, "A9C99648029597E262C92A947D08E6AB");
+        assert_eq!(out[0].1, t2);
+        assert_eq!(out[1].0, "0BEEF");
+    }
 }
 
 #[cfg(test)]

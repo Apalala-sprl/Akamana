@@ -87,8 +87,8 @@ Machine-readable spec: `GET /api/v1/openapi.json` (OpenAPI 3.1, public). Committ
 - `POST /keys/tls/renew`
 - `POST /keys/ssh`
 - `POST /keys/ssh/revoke/{id}`
-- `POST /crl/revoke`
-- `GET /crl`
+- `POST /crl/revoke` body `{"tls_key_id", "reason"}`; a certificate is revoked once only: a second call answers `409 {"error": "certificate already revoked"}` and adds no CRL entry
+- `GET /crl` one entry per revoked certificate (unique on `tls_key_id` since migration 029); the signed X.509 CRL lists each serial once
 
 ## Machines
 - `POST /machines`

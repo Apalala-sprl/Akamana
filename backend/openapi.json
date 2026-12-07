@@ -318,6 +318,26 @@
         }
       }
     },
+    "/crl/revoke": {
+      "post": {
+        "summary": "Revoke a TLS certificate",
+        "description": "Requires role tls_admin or full_admin (no API-token scope grants it). Adds the certificate's serial to the CRL of its issuing CA and republishes the CRL. A certificate can be revoked only once: a second request answers 409 and adds nothing.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "required": ["tls_key_id", "reason"],
+          "properties": {
+            "tls_key_id": { "type": "string", "minLength": 36, "maxLength": 36 },
+            "reason": { "type": "string", "minLength": 3, "maxLength": 255 }
+          }
+        } } } },
+        "responses": {
+          "200": { "description": "Revoked: `{\"status\": \"revoked\", \"tls_key_id\": \"…\"}`" },
+          "403": { "description": "Caller is not tls_admin/full_admin" },
+          "404": { "description": "No such certificate" },
+          "409": { "description": "Certificate already revoked (`{\"error\": \"certificate already revoked\"}`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/crl": {
       "get": {
         "summary": "Get the TLS certificate revocation list",

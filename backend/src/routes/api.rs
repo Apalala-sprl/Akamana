@@ -3610,14 +3610,20 @@ async fn revoke_tls(
     };
 
     let now = Utc::now().naive_utc();
-    sqlx::query(
-        "UPDATE tls_keys SET is_revoked = true, revoked_at = ?, revoked_reason = ? WHERE id = ?",
+    // Une seule révocation par certificat. L'UPDATE conditionnel est le
+    // verrou : de deux clics simultanés, un seul trouve `is_revoked = false`.
+    // L'index unique uq_crl_tls_key (migration 029) couvre le reste, par
+    // exemple une entrée de CRL laissée sans que le certificat soit marqué.
+    let mut tx = state.pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE tls_keys SET is_revoked = true, revoked_at = ?, revoked_reason = ? WHERE id = ? AND is_revoked = false",
     )
     .bind(now)
     .bind(&payload.reason)
     .bind(&payload.tls_key_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
+    ensure_first_revocation(updated.rows_affected())?;
 
     let crl_id = Uuid::new_v4().to_string();
     // La CA et l'expiration sont copiées ici : l'entrée doit survivre à la
@@ -3632,8 +3638,13 @@ async fn revoke_tls(
         .bind(now)
         .bind(root_ca_id)
         .bind(not_after)
-        .execute(&state.pool)
-        .await?;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(db) if db.is_unique_violation() => already_revoked(),
+            _ => AppError::Database(e),
+        })?;
+    tx.commit().await?;
 
     audit(
         &state,
@@ -3654,6 +3665,22 @@ async fn revoke_tls(
     Ok(Json(
         json!({"status": "revoked", "tls_key_id": payload.tls_key_id}),
     ))
+}
+
+const ALREADY_REVOKED: &str = "certificate already revoked";
+
+fn already_revoked() -> AppError {
+    AppError::Conflict(ALREADY_REVOKED.to_string())
+}
+
+/// `rows_affected` de l'UPDATE conditionnel de `revoke_tls` : zéro ligne veut
+/// dire que le certificat existe (vérifié juste avant) mais l'est déjà.
+fn ensure_first_revocation(rows_affected: u64) -> AppResult<()> {
+    if rows_affected == 0 {
+        Err(already_revoked())
+    } else {
+        Ok(())
+    }
 }
 
 async fn revoke_ssh_key(
@@ -8956,7 +8983,11 @@ async fn audit(
 
 #[cfg(test)]
 mod tests {
-    use super::{next_free_slug, normalize_domain, tls_detail_json, tree_leaf_json, TlsDetail};
+    use super::{
+        ensure_first_revocation, next_free_slug, normalize_domain, tls_detail_json, tree_leaf_json,
+        TlsDetail, ALREADY_REVOKED,
+    };
+    use crate::errors::AppError;
     use std::collections::HashSet;
 
     // `unwrap`/`expect` are denied crate-wide, tests included: a panicking
@@ -9090,5 +9121,26 @@ mod tests {
         assert_eq!(v["cert_level"], "leaf");
         assert!(v["parent_cert_id"].is_null());
         assert_eq!(v["is_revoked"], false);
+    }
+
+    #[test]
+    fn a_second_revocation_is_a_conflict() {
+        assert!(ensure_first_revocation(1).is_ok());
+        match ensure_first_revocation(0) {
+            Err(AppError::Conflict(m)) => assert_eq!(m, ALREADY_REVOKED),
+            other => panic!("409 attendu, obtenu {other:?}"),
+        }
+    }
+
+    #[test]
+    fn migration_029_dedups_before_adding_the_unique_index() {
+        let sql = include_str!("../../migrations/029_crl_unique_tls_key.sql");
+        let (Some(del), Some(uniq)) = (
+            sql.find("DELETE c1 FROM crl_entries"),
+            sql.find("ADD UNIQUE INDEX IF NOT EXISTS uq_crl_tls_key (tls_key_id)"),
+        ) else {
+            panic!("migration 029 incomplète");
+        };
+        assert!(del < uniq, "le dédoublonnage doit précéder l'index unique");
     }
 }
