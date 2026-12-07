@@ -666,3 +666,9 @@ window.i18n.ajouter({
   "Safari refuses server certificates valid for more than 825 days, even from a trusted private CA. Choose 825 days or less if any Apple device will connect to this service — or accept that it will only work elsewhere.":
     "Safari refuse les certificats serveur valides plus de 825 jours, même émis par une autorité privée approuvée. Choisissez 825 jours ou moins si un appareil Apple doit accéder à ce service — ou acceptez qu'il ne fonctionne qu'ailleurs.",
 });
+
+window.i18n.ajouter({
+  /* ── Arbre des certificats TLS : dates et numéro de série ─────── */
+  "Issued": "Émis le",
+  "Serial": "Série",
+});

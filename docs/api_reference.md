@@ -74,12 +74,12 @@ Machine-readable spec: `GET /api/v1/openapi.json` (OpenAPI 3.1, public). Committ
 - `GET /certificates/root/{id}` · `DELETE /certificates/root/{id}`
 - `POST /certificates/root/{id}/renew` · `POST /certificates/root/{id}/revoke`
 - `POST /certificates/intermediate` create intermediate CA under an existing root
-- `GET /certificates/tree` TLS hierarchy (root/intermediate/leaf)
+- `GET /certificates/tree?root_id=` TLS hierarchy (root/intermediate/leaf); each node carries `serial_hex`, `valid_from`, `valid_to`
 - `GET /certificates/tls?limit=&offset=` list TLS certs (default `limit=200`, max `1000`)
 - `POST /certificates/tls/import` import existing TLS certificate (+ optional private key)
 - `GET /certificates/ssh?limit=&offset=` list SSH certs (default `limit=200`, max `1000`)
 - `GET /crypto/options` configurable TLS/SSH options (ciphers, key lengths)
-- `GET /certificates/tls/{id}`
+- `GET /certificates/tls/{id}` detail: `id`, `common_name`, `serial_hex`, `valid_from`, `valid_to`, `cert_pem`, `private_key_pem` (or `not published`), `allow_private_key_export`
 - `GET /certificates/ssh/{id}`
 - `DELETE /certificates/tls/{id}`
 - `DELETE /certificates/ssh/{id}`
@@ -137,6 +137,17 @@ Machine-readable spec: `GET /api/v1/openapi.json` (OpenAPI 3.1, public). Committ
 Paged list endpoints (`/certificates/tls`, `/certificates/ssh`, `/machines`, `/logs/*`) return:
 ```json
 {"items": [], "total": 0, "limit": 200, "offset": 0}
+```
+
+TLS certificate dates (`/certificates/tls`, `/certificates/tls/{id}`, `/certificates/tree`):
+`valid_from` is the certificate's notBefore (issue date), `valid_to` its notAfter
+(expiry). Both are UTC, serialized without a timezone suffix, e.g.
+`"2026-09-21T08:00:00"`. Together with `serial_hex` they tell apart two certificates
+that share a common name. Example list item:
+```json
+{"id": "943d5b5a-…", "common_name": "ai.apalala.be", "serial_hex": "0A1B2C…",
+ "cert_level": "leaf", "valid_from": "2026-09-21T08:00:00",
+ "valid_to": "2027-09-21T08:00:00", "is_revoked": false, "…": "…"}
 ```
 
 ## Network helper

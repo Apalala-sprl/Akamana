@@ -3943,21 +3943,65 @@ async fn get_tls_cert(
 ) -> AppResult<Json<serde_json::Value>> {
     // Lecture TLS : administrateurs TLS, auditeurs, ou jeton portant tls:read.
     authorize(&auth_user, "tls:read", can_read_inventory(&auth_user.role))?;
-    let row: (String, String, String, String, String, bool) = sqlx::query_as(
-        "SELECT id, common_name, cert_pem, private_key_enc, serial_hex, allow_private_key_export FROM tls_keys WHERE id = ?",
+    #[allow(clippy::type_complexity)]
+    let row: (
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        chrono::NaiveDateTime,
+        chrono::NaiveDateTime,
+    ) = sqlx::query_as(
+        "SELECT id, common_name, cert_pem, private_key_enc, serial_hex, allow_private_key_export, valid_from, valid_to FROM tls_keys WHERE id = ?",
     )
     .bind(&id)
     .fetch_one(&state.pool)
     .await?;
 
-    Ok(Json(json!({
-        "id": row.0,
-        "common_name": row.1,
-        "cert_pem": row.2,
-        "private_key_pem": if row.5 { decrypt_secret(&state.cfg, &row.3)? } else { "not published".to_string() },
-        "serial_hex": row.4,
-        "allow_private_key_export": row.5,
+    let private_key_pem = if row.5 {
+        decrypt_secret(&state.cfg, &row.3)?
+    } else {
+        "not published".to_string()
+    };
+    Ok(Json(tls_detail_json(TlsDetail {
+        id: row.0,
+        common_name: row.1,
+        cert_pem: row.2,
+        private_key_pem,
+        serial_hex: row.4,
+        allow_private_key_export: row.5,
+        valid_from: row.6,
+        valid_to: row.7,
     })))
+}
+
+/// Réponse de `GET /certificates/tls/{id}`. Les dates (notBefore / notAfter,
+/// colonnes `valid_from` / `valid_to`) y figurent : sans elles, deux
+/// certificats de même CN étaient indiscernables dans l'interface.
+struct TlsDetail {
+    id: String,
+    common_name: String,
+    cert_pem: String,
+    private_key_pem: String,
+    serial_hex: String,
+    allow_private_key_export: bool,
+    valid_from: chrono::NaiveDateTime,
+    valid_to: chrono::NaiveDateTime,
+}
+
+fn tls_detail_json(d: TlsDetail) -> serde_json::Value {
+    json!({
+        "id": d.id,
+        "common_name": d.common_name,
+        "cert_pem": d.cert_pem,
+        "private_key_pem": d.private_key_pem,
+        "serial_hex": d.serial_hex,
+        "valid_from": d.valid_from,
+        "valid_to": d.valid_to,
+        "allow_private_key_export": d.allow_private_key_export,
+    })
 }
 
 async fn get_ssh_cert(
@@ -4571,31 +4615,45 @@ async fn certificate_tree(
             .fetch_optional(&state.pool)
             .await?;
 
-    let tls_rows = sqlx::query_as::<_, (String, String, Option<String>, String, chrono::NaiveDateTime, chrono::NaiveDateTime, bool)>(
-        "SELECT id, common_name, parent_cert_id, cert_level, valid_from, valid_to, is_revoked FROM tls_keys WHERE root_ca_id = ? ORDER BY created_at DESC",
+    let tls_rows = sqlx::query_as::<_, TreeRow>(
+        "SELECT id, common_name, serial_hex, parent_cert_id, cert_level, valid_from, valid_to, is_revoked FROM tls_keys WHERE root_ca_id = ? ORDER BY created_at DESC",
     )
     .bind(root_id)
     .fetch_all(&state.pool)
     .await?;
-    let tls: Vec<serde_json::Value> = tls_rows
-        .into_iter()
-        .map(|r| {
-            json!({
-                "id": r.0,
-                "common_name": r.1,
-                "parent_cert_id": r.2,
-                "cert_level": r.3,
-                "valid_from": r.4,
-                "valid_to": r.5,
-                "is_revoked": r.6,
-            })
-        })
-        .collect();
+    let tls: Vec<serde_json::Value> = tls_rows.into_iter().map(tree_leaf_json).collect();
 
     Ok(Json(json!({
         "root": root.map(|r| json!({"id": r.0, "name": r.1, "organization": r.2, "description": r.3, "valid_from": r.4, "valid_to": r.5, "depth": 0})).unwrap_or_else(|| json!({})),
         "leaf": tls,
     })))
+}
+
+/// Ligne de `tls_keys` lue par `certificate_tree`.
+type TreeRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    chrono::NaiveDateTime,
+    chrono::NaiveDateTime,
+    bool,
+);
+
+/// Un nœud de l'arbre : le numéro de série et les deux dates distinguent des
+/// certificats qui portent le même CN.
+fn tree_leaf_json(r: TreeRow) -> serde_json::Value {
+    json!({
+        "id": r.0,
+        "common_name": r.1,
+        "serial_hex": r.2,
+        "parent_cert_id": r.3,
+        "cert_level": r.4,
+        "valid_from": r.5,
+        "valid_to": r.6,
+        "is_revoked": r.7,
+    })
 }
 
 async fn list_crl(
@@ -8898,7 +8956,7 @@ async fn audit(
 
 #[cfg(test)]
 mod tests {
-    use super::{next_free_slug, normalize_domain};
+    use super::{next_free_slug, normalize_domain, tls_detail_json, tree_leaf_json, TlsDetail};
     use std::collections::HashSet;
 
     // `unwrap`/`expect` are denied crate-wide, tests included: a panicking
@@ -8981,5 +9039,56 @@ mod tests {
         let slug = next_free_slug(&base, &taken);
         assert_eq!(slug.len(), 64);
         assert!(slug.ends_with("-copy"));
+    }
+
+    fn date(s: &str) -> Option<chrono::NaiveDateTime> {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok()
+    }
+
+    #[test]
+    fn tls_detail_exposes_dates_and_serial() {
+        let (Some(from), Some(to)) = (date("2026-09-21 08:00:00"), date("2027-09-21 08:00:00"))
+        else {
+            panic!("dates de test invalides");
+        };
+        let v = tls_detail_json(TlsDetail {
+            id: "943d5b5a".into(),
+            common_name: "ai.apalala.be".into(),
+            cert_pem: "PEM".into(),
+            private_key_pem: "not published".into(),
+            serial_hex: "0A1B2C".into(),
+            allow_private_key_export: false,
+            valid_from: from,
+            valid_to: to,
+        });
+        assert_eq!(v["valid_from"], "2026-09-21T08:00:00");
+        assert_eq!(v["valid_to"], "2027-09-21T08:00:00");
+        assert_eq!(v["serial_hex"], "0A1B2C");
+        assert_eq!(v["common_name"], "ai.apalala.be");
+        assert_eq!(v["private_key_pem"], "not published");
+    }
+
+    #[test]
+    fn tree_leaf_exposes_dates_and_serial() {
+        let (Some(from), Some(to)) = (date("2026-12-07 10:30:00"), date("2027-12-07 10:30:00"))
+        else {
+            panic!("dates de test invalides");
+        };
+        let v = tree_leaf_json((
+            "id-1".into(),
+            "ai.apalala.be".into(),
+            "FFEE01".into(),
+            None,
+            "leaf".into(),
+            from,
+            to,
+            false,
+        ));
+        assert_eq!(v["serial_hex"], "FFEE01");
+        assert_eq!(v["valid_from"], "2026-12-07T10:30:00");
+        assert_eq!(v["valid_to"], "2027-12-07T10:30:00");
+        assert_eq!(v["cert_level"], "leaf");
+        assert!(v["parent_cert_id"].is_null());
+        assert_eq!(v["is_revoked"], false);
     }
 }

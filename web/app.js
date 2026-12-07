@@ -1738,6 +1738,41 @@ function certExpiryStatus(item) {
   return { text: `${days}d`, cls: "st-ok" };
 }
 
+/** « 2026-09-21 » à partir d'un horodatage ISO renvoyé par l'API (UTC, sans
+ *  fuseau). On découpe la chaîne plutôt que de passer par Date : new Date()
+ *  lirait une heure sans « Z » comme locale et pourrait décaler le jour. */
+function isoDay(v) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v || ""));
+  return m ? m[1] : "";
+}
+
+/** Ligne secondaire d'un nœud de l'arbre TLS : émission, expiration, numéro
+ *  de série. Sans elle, deux certificats de même CN sont indiscernables.
+ *  Chaque libellé est un nœud texte à part, pour que i18n.js le traduise. */
+function buildCertDatesMeta(item) {
+  const from = isoDay(item.not_before || item.valid_from);
+  const to = isoDay(item.not_after || item.valid_to);
+  const serial = String(item.serial_hex || "");
+  if (!from && !to && !serial) return null;
+  const meta = document.createElement("div");
+  meta.className = "tree-meta";
+  const add = (label, value, title) => {
+    if (!value) return;
+    if (meta.childNodes.length) meta.appendChild(document.createTextNode(" · "));
+    const l = document.createElement("span");
+    l.textContent = label;
+    const v = document.createElement("span");
+    v.className = "tree-meta-value";
+    v.textContent = value;
+    if (title) v.title = title;
+    meta.append(l, document.createTextNode(" "), v);
+  };
+  add("Issued", from);
+  add("Expires", to);
+  add("Serial", serial.length > 12 ? `${serial.slice(0, 12)}…` : serial, serial.length > 12 ? serial : "");
+  return meta;
+}
+
 function buildTlsTree() {
   const rootId = Number(state.selectedRootId);
   const root = selectedRoot();
@@ -1810,7 +1845,12 @@ function renderCertTreeNodes(container, nodes, level) {
 
     const left = document.createElement("div");
     left.className = "tree-label";
-    left.textContent = `${item.common_name} (${item.cert_level || "leaf"})`;
+    const name = document.createElement("div");
+    name.className = "tree-name";
+    name.textContent = `${item.common_name} (${item.cert_level || "leaf"})`;
+    left.appendChild(name);
+    const meta = buildCertDatesMeta(item);
+    if (meta) left.appendChild(meta);
     const right = document.createElement("small");
     const st = certExpiryStatus(item);
     right.className = `tree-status pill ${st.cls}`;

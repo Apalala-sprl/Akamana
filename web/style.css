@@ -779,6 +779,17 @@ fieldset label { display: inline-flex; align-items: center; gap: .4rem; margin-r
 }
 .tree-spacer { display: inline-block; width: 1.05rem; }
 .tree-label { flex: 1; min-width: 0; }
+.tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Émission · expiration · série : ce qui distingue deux certificats de même CN. */
+.tree-meta {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-meta-value { color: var(--ink-dim); }
 .tree-empty { border: none !important; color: var(--ink-mute); cursor: default; }
 .tree-status { white-space: nowrap; font-weight: 600; }
 

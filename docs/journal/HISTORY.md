@@ -1,0 +1,11 @@
+# Akamana — journal des demandes du propriétaire
+
+Chaque demande d'Emmanuel (fonctionnalité, bogue, ajustement) est consignée ici
+le jour même, avec un renvoi vers son dossier `specs/NNN-nom/`. Le statut dit
+la vérité : « non vérifiée » tant qu'Emmanuel n'a pas confirmé, et Valid / Prod
+ne sont promus que par lui. Le journal commence le 2026-12-07 ; les demandes
+plus anciennes sont dans git et Gitea.
+
+| Date | Demande | Spec | Statut |
+|------|---------|------|--------|
+| 2026-12-07 | Afficher les dates d'émission et d'expiration (et le numéro de série) des certificats TLS dans la liste et l'arbre : deux certificats `ai.apalala.be` étaient indiscernables au moment de révoquer l'ancien. | [001](../../specs/001-dates-certificats-tls/spec.md) | Poussée sur Test (s10), non vérifiée ; Valid / Prod non promues |
