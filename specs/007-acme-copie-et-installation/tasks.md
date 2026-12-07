@@ -8,4 +8,5 @@
 - [x] T6 `docs/acme.md`
 - [x] T6b Bloc acme.sh : `sudo -i` en première ligne (acme.sh refuse `sudo acme.sh`), doc alignée ; non essayé avec un vrai acme.sh
 - [ ] T7 Essai sur Test : installation par SSH sur une machine avec identifiant rattaché (non fait)
-- [ ] T8 Validation par Emmanuel, puis promotion Valid / Prod (Emmanuel seul)
+- [x] T8a Promotion Valid le 07/12 (demandée par Emmanuel) ; miroir GitHub à jour
+- [ ] T8 Validation par Emmanuel, puis promotion Prod (Emmanuel seul)
