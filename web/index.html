@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
     <link rel="icon" href="/favicon.ico" sizes="any">
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-    <link rel="stylesheet" href="/style.css?v=57">
+    <link rel="stylesheet" href="/style.css?v=58">
   </head>
   <body class="mode-standard">
 
@@ -541,6 +541,7 @@
                 <button class="rail-row" data-settings="crl" type="button"><span class="rail"></span><span class="rail-main">CRL distribution</span></button>
                 <button class="rail-row" data-settings="deployhtml" type="button"><span class="rail"></span><span class="rail-main">Deployment page</span></button>
                 <button class="rail-row" data-settings="hostkeys" type="button"><span class="rail"></span><span class="rail-main">SSH host keys</span></button>
+                <button class="rail-row" data-settings="acme" type="button"><span class="rail"></span><span class="rail-main">ACME server</span></button>
               </div>
             </aside>
 
@@ -861,6 +862,67 @@
                 </section>
                 <p id="ssh-host-keys-output" class="hint"></p>
               </div>
+
+              <div class="settings-panel" data-panel="acme" hidden>
+                <h2>ACME server</h2>
+                <p class="page-lead">Servers obtain and renew their certificate on their own, with
+                  certbot, acme.sh, Caddy or Traefik. Each server registers with a key created
+                  below, and can only request the names attached to that key. The private key
+                  never leaves the server.</p>
+                <form id="acme-settings-form" class="stack" style="margin-top:16px">
+                  <div class="form-grid">
+                    <span>Enable the ACME server</span>
+                    <div>
+                      <label><input type="radio" name="acme_enabled" value="yes"> Yes</label>
+                      <label><input type="radio" name="acme_enabled" value="no" checked> No</label>
+                    </div>
+                    <label for="acme-root-id">CA that signs ACME certificates</label>
+                    <select id="acme-root-id" name="root_id"></select>
+                    <label for="acme-valid-days">Certificate validity (days)</label>
+                    <input id="acme-valid-days" name="valid_days" type="number" min="1" max="397" value="90">
+                    <span>Directory URL</span>
+                    <code id="acme-directory-url">—</code>
+                  </div>
+                  <button type="submit" class="primary">Save ACME settings</button>
+                </form>
+                <p id="acme-settings-output" class="hint"></p>
+
+                <section class="card" style="margin-top:20px">
+                  <div class="card-bar">New key for a machine</div>
+                  <form id="acme-key-form" class="stack card-body">
+                    <div class="form-grid">
+                      <label for="acme-key-machine">Machine</label>
+                      <select id="acme-key-machine" required></select>
+                      <label for="acme-key-names">Names this machine may request</label>
+                      <textarea id="acme-key-names" rows="3" placeholder="web01.example.com"></textarea>
+                    </div>
+                    <p class="hint">One name per line. Left empty, the machine's hostname is used. A wildcard such as *.example.com must be listed as such.</p>
+                    <button type="submit" class="primary">Create ACME key</button>
+                  </form>
+                </section>
+
+                <section id="acme-key-created" class="card acme-key-created" style="margin-top:16px" hidden>
+                  <div class="card-bar">Key created</div>
+                  <div class="card-body stack">
+                    <p><strong>Copy these commands now: the key is shown only once.</strong></p>
+                    <p class="hint">The server must trust the root CA that signs this Akamana's own HTTPS certificate.</p>
+                    <span class="tile-label">certbot</span>
+                    <pre id="acme-cmd-certbot" class="code-block"></pre>
+                    <span class="tile-label">acme.sh</span>
+                    <pre id="acme-cmd-acmesh" class="code-block"></pre>
+                    <span class="tile-label">Other clients (Caddy, Traefik)</span>
+                    <pre id="acme-cmd-raw" class="code-block"></pre>
+                  </div>
+                </section>
+
+                <section class="card table-wrap" style="margin-top:16px">
+                  <table id="acme-keys-table">
+                    <thead><tr><th>Key</th><th>Machine</th><th>Allowed names</th><th>Accounts</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+                    <tbody id="acme-keys-tbody"></tbody>
+                  </table>
+                </section>
+                <p id="acme-keys-output" class="hint"></p>
+              </div>
             </article>
           </div>
         </div>
@@ -988,10 +1050,10 @@
           </div>
 
           <div class="summary-tiles" id="mon-summary">
-            <div class="summary-tile"><div class="head"><span class="dot-ok"></span><span class="tile-label">Healthy</span></div><div class="count" id="mon-count-ok">0</div></div>
-            <div class="summary-tile"><div class="head"><span class="dot-soon"></span><span class="tile-label">Expiring</span></div><div class="count" id="mon-count-soon">0</div></div>
-            <div class="summary-tile"><div class="head"><span class="dot-expired"></span><span class="tile-label">Expired</span></div><div class="count" id="mon-count-expired">0</div></div>
-            <div class="summary-tile"><div class="head"><span class="dot-unknown"></span><span class="tile-label">Unreachable</span></div><div class="count" id="mon-count-unknown">0</div></div>
+            <div class="summary-tile tile-ok"><div class="head"><span class="tile-label">Healthy</span></div><div class="count" id="mon-count-ok">0</div></div>
+            <div class="summary-tile tile-soon"><div class="head"><span class="tile-label">Expiring</span></div><div class="count" id="mon-count-soon">0</div></div>
+            <div class="summary-tile tile-expired"><div class="head"><span class="tile-label">Expired</span></div><div class="count" id="mon-count-expired">0</div></div>
+            <div class="summary-tile tile-unknown"><div class="head"><span class="tile-label">Unreachable</span></div><div class="count" id="mon-count-unknown">0</div></div>
           </div>
 
           <section class="card table-wrap">
@@ -2206,7 +2268,7 @@
 
 
     <script src="/i18n.js?v=2"></script>
-    <script src="/i18n-fr.js?v=16"></script>
-    <script src="/app.js?v=64"></script>
+    <script src="/i18n-fr.js?v=17"></script>
+    <script src="/app.js?v=65"></script>
   </body>
 </html>

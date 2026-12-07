@@ -750,6 +750,7 @@ function bindRailNavigation() {
       n.hidden = n.dataset.panel !== cible;
     });
     if (cible === "hostkeys") loadSshHostKeys();
+    if (cible === "acme") loadAcmePanel();
   });
 
   document.addEventListener("click", (e) => {
@@ -4360,6 +4361,174 @@ async function loadSshHostKeys() {
   });
 }
 
+/* ── Serveur ACME : réglages et clés par machine ───────────────────────────
+ * Une clé (External Account Binding) rattache un client ACME à une machine de
+ * l'inventaire et à une liste de noms. Elle n'est rendue qu'à la création :
+ * le panneau affiche alors les commandes prêtes à coller, et ne les garde pas.
+ */
+function acmeText(parent, tag, text) {
+  // Un nœud texte seul par phrase fixe : i18n.js le traduit.
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.appendChild(node);
+  return node;
+}
+
+async function loadAcmePanel() {
+  const out = el("acme-settings-output");
+  if (!out) return;
+  const rootSelect = el("acme-root-id");
+  rootSelect.innerHTML = "";
+  (state.roots || []).forEach((r) => {
+    const option = document.createElement("option");
+    option.value = String(r.id);
+    option.textContent = `${r.organization} - ${r.common_name}`;
+    rootSelect.appendChild(option);
+  });
+  const machineSelect = el("acme-key-machine");
+  machineSelect.innerHTML = "";
+  (state.machines || []).forEach((m) => {
+    const option = document.createElement("option");
+    option.value = m.id;
+    option.textContent = `${m.hostname} (${m.ip_address})`;
+    machineSelect.appendChild(option);
+  });
+  try {
+    const s = await api("/api/v1/acme/settings");
+    const radio = document.querySelector(
+      `#acme-settings-form input[name='acme_enabled'][value='${s.enabled ? "yes" : "no"}']`
+    );
+    if (radio) radio.checked = true;
+    if (s.root_id != null) rootSelect.value = String(s.root_id);
+    el("acme-valid-days").value = String(s.valid_days);
+    el("acme-valid-days").max = String(s.max_valid_days);
+    el("acme-directory-url").textContent = s.directory_url;
+    out.textContent = "";
+  } catch (err) {
+    out.textContent = err.message;
+  }
+  await loadAcmeKeys();
+}
+
+async function loadAcmeKeys() {
+  const tbody = el("acme-keys-tbody");
+  const out = el("acme-keys-output");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+  let items = [];
+  try {
+    items = asItems(await api("/api/v1/acme/eab-keys"));
+    out.textContent = "";
+  } catch (err) {
+    out.textContent = err.message;
+    return;
+  }
+  if (!items.length) {
+    const tr = document.createElement("tr");
+    const td = acmeText(tr, "td", "No ACME key yet. Create one for each server that should renew its certificate on its own.");
+    td.colSpan = 7;
+    tbody.appendChild(tr);
+    return;
+  }
+  items.forEach((k) => {
+    const tr = document.createElement("tr");
+    [
+      k.name,
+      k.machine_hostname || "—",
+      (k.allowed_names || []).join(", "),
+      String(k.accounts),
+      k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—",
+    ].forEach((v) => acmeText(tr, "td", v));
+    const statusTd = document.createElement("td");
+    const pill = acmeText(statusTd, "span", k.revoked_at ? "Revoked" : "Active");
+    pill.className = `pill ${k.revoked_at ? "st-revoked" : "st-ok"}`;
+    tr.appendChild(statusTd);
+    const actionTd = document.createElement("td");
+    if (!k.revoked_at) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "icon-btn";
+      btn.textContent = "✕";
+      btn.title = "Revoke this key";
+      btn.setAttribute("aria-label", `Revoke the ACME key ${k.name}`);
+      btn.addEventListener("click", async () => {
+        if (!confirm(`Revoke the ACME key "${k.name}"?\n\nIts server will no longer be able to renew. Certificates already issued stay valid until you revoke them.`)) return;
+        try {
+          await api(`/api/v1/acme/eab-keys/${encodeURIComponent(k.id)}`, { method: "DELETE" });
+          await loadAcmeKeys();
+        } catch (err) {
+          out.textContent = err.message;
+        }
+      });
+      actionTd.appendChild(btn);
+    }
+    tr.appendChild(actionTd);
+    tbody.appendChild(tr);
+  });
+}
+
+/** Commandes prêtes à coller pour la clé qui vient d'être créée. */
+function showAcmeKeyCommands(k) {
+  const names = (k.allowed_names || []).map((n) => `-d '${n}'`).join(" ");
+  el("acme-cmd-certbot").textContent =
+    `certbot certonly --standalone --server ${k.directory_url} \\\n` +
+    `  --eab-kid ${k.id} \\\n  --eab-hmac-key ${k.hmac_key} \\\n` +
+    `  --agree-tos --register-unsafely-without-email ${names}`;
+  el("acme-cmd-acmesh").textContent =
+    `acme.sh --register-account --server ${k.directory_url} \\\n` +
+    `  --eab-kid ${k.id} \\\n  --eab-hmac-key ${k.hmac_key}\n` +
+    `acme.sh --issue --standalone --server ${k.directory_url} ${names}`;
+  el("acme-cmd-raw").textContent =
+    `directory: ${k.directory_url}\nkey id:    ${k.id}\nhmac key:  ${k.hmac_key}`;
+  el("acme-key-created").hidden = false;
+}
+
+function bindAcmePanel() {
+  const settingsForm = el("acme-settings-form");
+  if (!settingsForm) return;
+  settingsForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = el("acme-settings-output");
+    const enabled = Boolean(
+      document.querySelector("#acme-settings-form input[name='acme_enabled'][value='yes']:checked")
+    );
+    const rootValue = el("acme-root-id").value;
+    try {
+      await api("/api/v1/acme/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled,
+          root_id: rootValue ? Number(rootValue) : null,
+          valid_days: Number(el("acme-valid-days").value) || 90,
+        }),
+      });
+      out.textContent = "ACME settings saved.";
+    } catch (err) {
+      out.textContent = err.message;
+    }
+  });
+  el("acme-key-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = el("acme-keys-output");
+    const names = el("acme-key-names")
+      .value.split(/[\n,]/)
+      .map((n) => n.trim())
+      .filter(Boolean);
+    try {
+      const created = await api("/api/v1/acme/eab-keys", {
+        method: "POST",
+        body: JSON.stringify({ machine_id: el("acme-key-machine").value, allowed_names: names }),
+      });
+      el("acme-key-names").value = "";
+      showAcmeKeyCommands(created);
+      out.textContent = "";
+      await loadAcmeKeys();
+    } catch (err) {
+      out.textContent = err.message;
+    }
+  });
+}
+
 function renderApiDocs() {
   const container = el("api-docs-content");
   if (!container || container.dataset.rendered === "1") return;
@@ -5716,6 +5885,7 @@ function bindEvents() {
     state.defaults = { ...(state.defaults || {}), public_base_url: el("public_base_url").value || "", crl_base_url: el("crl_base_url").value || "" };
     renderObjectAsTable(el("settings-output"), out);
   });
+  bindAcmePanel();
   el("machine-monitor-settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target).entries());

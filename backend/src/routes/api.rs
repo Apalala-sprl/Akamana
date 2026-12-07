@@ -1969,6 +1969,7 @@ async fn create_organization_root(
                 key_length: Some(intermediate_key_length),
                 sans: &[],
                 purpose: "server",
+                subject_public_key: None,
             },
         )
         .await?;
@@ -2052,6 +2053,7 @@ async fn create_intermediate_cert(
             key_length: Some(key_length),
             sans: &[],
             purpose: "server",
+            subject_public_key: None,
         },
     )
     .await?;
@@ -2308,7 +2310,7 @@ async fn get_crypto_options() -> AppResult<Json<serde_json::Value>> {
     Ok(Json(from_file))
 }
 
-fn can_manage_tls(role: &str) -> bool {
+pub(crate) fn can_manage_tls(role: &str) -> bool {
     matches!(role, "full_admin" | "tls_admin")
 }
 
@@ -2373,7 +2375,7 @@ fn may_export_private_key(auth: &AuthenticatedUser, can_manage: fn(&str) -> bool
 
 /// Rejects API-token callers outright — for endpoints that only interactive
 /// users may reach (user management, token management, settings, deletes).
-fn require_human(auth: &AuthenticatedUser) -> AppResult<()> {
+pub(crate) fn require_human(auth: &AuthenticatedUser) -> AppResult<()> {
     if auth.is_token {
         Err(AppError::Forbidden)
     } else {
@@ -3231,6 +3233,7 @@ pub(crate) async fn generate_tls_key(
             key_length: Some(tls_key_length),
             sans: &sans,
             purpose: &purpose,
+            subject_public_key: None,
         },
     )
     .await?;
@@ -8158,7 +8161,7 @@ async fn backup_list(
     Ok(Json(json!({ "items": crate::backup::list_backups() })))
 }
 
-async fn read_setting_value(state: &AppState, key: &str) -> Option<String> {
+pub(crate) async fn read_setting_value(state: &AppState, key: &str) -> Option<String> {
     sqlx::query_as::<_, (String,)>("SELECT value_text FROM settings WHERE key_name = ?")
         .bind(key)
         .fetch_optional(&state.pool)
@@ -9449,7 +9452,7 @@ async fn delete_ssh_certificate(
     Ok(Json(json!({"status": "deleted"})))
 }
 
-async fn audit(
+pub(crate) async fn audit(
     state: &AppState,
     actor: &str,
     action: &str,

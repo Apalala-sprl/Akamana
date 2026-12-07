@@ -1,3 +1,4 @@
+mod acme;
 mod addons;
 mod auth;
 mod backup;
@@ -130,6 +131,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .merge(routes::api::router())
+        .merge(acme::router())
         .layer(from_fn_with_state(state.clone(), auth_guard))
         .nest_service(
             "/",

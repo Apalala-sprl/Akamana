@@ -45,6 +45,7 @@ pub async fn run_migrations(pool: &MySqlPool) -> Result<(), AppError> {
         include_str!("../migrations/028_ssh_host_keys.sql"),
         include_str!("../migrations/029_crl_unique_tls_key.sql"),
         include_str!("../migrations/030_session_revocation_totp_replay.sql"),
+        include_str!("../migrations/031_acme.sql"),
     ];
 
     for migration_sql in migrations {

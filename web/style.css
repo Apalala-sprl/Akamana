@@ -949,6 +949,8 @@ dl.kv > :nth-last-child(-n+2) { border-bottom: none; }
   flex: 0 0 auto;
   vertical-align: middle;
 }
+/* Une pastille suivie de son libellé dans une cellule : un espace entre les deux. */
+td > .status-dot { margin-right: 7px; }
 .dot-ok      { background: var(--ok); }
 .dot-soon    { background: var(--warn); }
 .dot-warn    { background: var(--warn); }
@@ -956,23 +958,38 @@ dl.kv > :nth-last-child(-n+2) { border-bottom: none; }
 .dot-revoked { background: var(--revoked); }
 .dot-unknown { background: var(--ink-mute); }
 
+/* Compteurs en borne kilométrique : un bandeau de couleur porte le libellé,
+   le chiffre est grand et centré sur fond clair en dessous. Étroits : il
+   suffit de lire « Healthy » et « 7 ». */
 .summary-tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .summary-tile {
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
+  --tile-color: var(--ink-mute);
+  flex: 0 0 auto;
+  width: 118px;
+  overflow: hidden;
+  border: 2px solid var(--tile-color);
+  border-radius: 18px 18px 6px 6px;
   background: var(--panel);
+  text-align: center;
 }
-.summary-tile .head { display: flex; align-items: center; gap: 8px; }
+.summary-tile.tile-ok      { --tile-color: var(--ok); }
+.summary-tile.tile-soon    { --tile-color: var(--warn); }
+.summary-tile.tile-expired { --tile-color: var(--danger); }
+.summary-tile .head {
+  padding: 7px 6px 6px;
+  background: var(--tile-color);
+}
+.summary-tile .head .tile-label { color: #fff; }
 .summary-tile .count {
-  margin-top: 9px;
+  padding: 8px 6px 10px;
   font-family: var(--font-title);
-  font-size: 26px;
+  font-size: 34px;
   font-weight: 600;
+  line-height: 1;
   color: var(--ink);
 }
 
@@ -1804,3 +1821,7 @@ fieldset > * + .field { margin-top: 12px; }
   background: var(--warn-bg);
   color: var(--ink);
 }
+
+/* Clé ACME tout juste créée : les commandes défilent plutôt que d'élargir la page. */
+.acme-key-created pre { overflow-x: auto; white-space: pre; user-select: all; }
+.acme-key-created { border-color: var(--ok); }

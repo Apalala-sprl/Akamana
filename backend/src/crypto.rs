@@ -14,7 +14,7 @@ use openssl::{
     ec::{EcGroup, EcKey},
     hash::MessageDigest,
     nid::Nid,
-    pkey::{Id, PKey, Private},
+    pkey::{Id, PKey, Private, Public},
     rsa::Rsa,
     x509::{
         extension::{
@@ -79,6 +79,10 @@ pub struct GenerateTlsMaterialParams<'a> {
     pub sans: &'a [String],
     /// Extended Key Usage purpose for leaf certs: "server", "client", or "both".
     pub purpose: &'a str,
+    /// Clé publique à certifier quand le demandeur garde sa clé privée (CSR
+    /// reçue par ACME). `None` : Akamana génère la paire, comme d'habitude.
+    /// Avec une clé fournie, `private_key_pem` revient vide.
+    pub subject_public_key: Option<&'a PKey<Public>>,
 }
 
 pub struct SshMaterial {
@@ -540,8 +544,13 @@ pub async fn generate_tls_material(
     } else {
         256
     });
-    let key = generate_tls_keypair(normalized_cipher, normalized_key_length)
-        .map_err(|e| AppError::Internal(format!("leaf key generation failed: {e}")))?;
+    let generated_key = match params.subject_public_key {
+        Some(_) => None,
+        None => Some(
+            generate_tls_keypair(normalized_cipher, normalized_key_length)
+                .map_err(|e| AppError::Internal(format!("leaf key generation failed: {e}")))?,
+        ),
+    };
 
     let mut builder =
         X509Builder::new().map_err(|e| AppError::Internal(format!("x509 builder failed: {e}")))?;
@@ -568,9 +577,12 @@ pub async fn generate_tls_material(
     builder
         .set_issuer_name(root_cert.subject_name())
         .map_err(|e| AppError::Internal(format!("set issuer failed: {e}")))?;
-    builder
-        .set_pubkey(&key)
-        .map_err(|e| AppError::Internal(format!("set leaf pubkey failed: {e}")))?;
+    match (params.subject_public_key, &generated_key) {
+        (Some(public), _) => builder.set_pubkey(public),
+        (None, Some(key)) => builder.set_pubkey(key),
+        (None, None) => return Err(AppError::Internal("leaf key missing".to_string())),
+    }
+    .map_err(|e| AppError::Internal(format!("set leaf pubkey failed: {e}")))?;
     builder
         .set_not_before(
             Asn1Time::days_from_now(0)
@@ -713,11 +725,14 @@ pub async fn generate_tls_material(
             .map_err(|e| AppError::Internal(format!("leaf cert pem failed: {e}")))?,
     )
     .map_err(|e| AppError::Internal(format!("leaf cert utf8 failed: {e}")))?;
-    let key_pem = String::from_utf8(
-        key.private_key_to_pem_pkcs8()
-            .map_err(|e| AppError::Internal(format!("leaf key pem failed: {e}")))?,
-    )
-    .map_err(|e| AppError::Internal(format!("leaf key utf8 failed: {e}")))?;
+    let key_pem = match &generated_key {
+        Some(key) => String::from_utf8(
+            key.private_key_to_pem_pkcs8()
+                .map_err(|e| AppError::Internal(format!("leaf key pem failed: {e}")))?,
+        )
+        .map_err(|e| AppError::Internal(format!("leaf key utf8 failed: {e}")))?,
+        None => String::new(),
+    };
 
     let valid_from = Utc::now();
     let valid_to = valid_from + Duration::days(params.valid_days);

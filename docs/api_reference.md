@@ -153,6 +153,10 @@ that share a common name. Example list item:
  "valid_to": "2027-09-21T08:00:00", "is_revoked": false, "…": "…"}
 ```
 
+## ACME
+ACME (RFC 8555) lives outside `/api/`, at `/acme/directory`. Protocol, client setup and the
+administration endpoints (`/acme/settings`, `/acme/eab-keys`) are in [acme.md](acme.md).
+
 ## Network helper
 - `GET /network/resolve?hostname=...`
 - `GET /network/resolve?ip=...`
