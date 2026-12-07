@@ -686,3 +686,10 @@ window.i18n.ajouter({
   "This backup contains mariadb client commands (\!, system, source) and was refused.": "Cette sauvegarde contient des commandes du client mariadb (\!, system, source) et a été refusée.",
   "Unknown root CA.": "AC racine inconnue.",
 });
+window.i18n.ajouter({
+  /* ── Spec 004 : sauvegardes authentifiées, import TLS, racine ── */
+  "The private key does not match the certificate.": "La clé privée ne correspond pas au certificat.",
+  "This backup does not carry this instance's authenticity mark: it was made elsewhere, made before marks existed, or altered. Restore it only if you trust where it comes from.": "Cette sauvegarde ne porte pas la marque d'authenticité de cette instance : elle a été faite ailleurs, avant l'existence des marques, ou modifiée. Ne la restaurez que si vous avez confiance en sa provenance.",
+  "Computing the certificate fingerprint…": "Calcul de l'empreinte du certificat…",
+  "cert_level must be leaf or intermediate": "cert_level doit valoir leaf ou intermediate",
+});

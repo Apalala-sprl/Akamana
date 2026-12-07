@@ -61,6 +61,91 @@ struct BackupHeader {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipients: Option<Vec<RecipientWrap>>,
     created_at: String,
+    /// Marque d'authenticité : HMAC-SHA256 (hex) du nonce et du chiffré, sous
+    /// une clé dérivée de la KEK de l'instance. Absente des sauvegardes
+    /// antérieures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac: Option<String>,
+}
+
+// ---- Authenticité ---------------------------------------------------------
+//
+// Le chiffrement ne dit pas d'où vient une sauvegarde. En mode enveloppe, la
+// clé publique d'un destinataire suffit à fabriquer un fichier que l'instance
+// déchiffrera sans broncher ; un dump SQL en clair n'est protégé par rien. Or
+// restaurer remplace les comptes, les rôles et les clés. Chaque sauvegarde
+// porte donc un HMAC sous une clé dérivée de la KEK : seule une instance qui
+// détient la KEK — celle qui pourra de toute façon relire les clés privées
+// restaurées — produit une marque valide.
+
+const PLAIN_MARK: &[u8] = b"-- akamana-auth: ";
+
+/// Dérive la clé d'authenticité des sauvegardes à partir de la KEK.
+pub fn auth_key(kek: &[u8; 32]) -> Result<[u8; 32], AppError> {
+    hmac_sha256(kek, &[b"akamana-backup-auth-v1"])
+}
+
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], AppError> {
+    let pkey = openssl::pkey::PKey::hmac(key)
+        .map_err(|e| AppError::Internal(format!("backup HMAC key setup failed: {e}")))?;
+    let mut signer = openssl::sign::Signer::new(openssl::hash::MessageDigest::sha256(), &pkey)
+        .map_err(|e| AppError::Internal(format!("backup HMAC init failed: {e}")))?;
+    for part in parts {
+        signer
+            .update(part)
+            .map_err(|e| AppError::Internal(format!("backup HMAC update failed: {e}")))?;
+    }
+    let out = signer
+        .sign_to_vec()
+        .map_err(|e| AppError::Internal(format!("backup HMAC finalize failed: {e}")))?;
+    let mut mac = [0_u8; 32];
+    if out.len() != mac.len() {
+        return Err(AppError::Internal(
+            "backup HMAC has an unexpected length".to_string(),
+        ));
+    }
+    mac.copy_from_slice(&out);
+    Ok(mac)
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Comparaison en temps constant d'une marque attendue et d'une marque lue.
+fn mac_matches(expected: &[u8; 32], found_hex: &[u8]) -> bool {
+    let expected_hex = to_hex(expected);
+    found_hex.len() == expected_hex.len() && openssl::memcmp::eq(expected_hex.as_bytes(), found_hex)
+}
+
+/// Ajoute la marque à un dump SQL en clair, sous forme d'un commentaire final
+/// que le client mariadb ignore.
+pub fn sign_plain(sql: &[u8], auth: &[u8; 32]) -> Result<Vec<u8>, AppError> {
+    let mut out = sql.to_vec();
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    let mac = hmac_sha256(auth, &[&out])?;
+    out.extend_from_slice(PLAIN_MARK);
+    out.extend_from_slice(to_hex(&mac).as_bytes());
+    out.push(b'\n');
+    Ok(out)
+}
+
+/// Vrai si le dump se termine par une marque valide pour tout ce qui précède.
+pub fn verify_plain(data: &[u8], auth: &[u8; 32]) -> bool {
+    let body = data.strip_suffix(b"\n").unwrap_or(data);
+    let body = body.strip_suffix(b"\r").unwrap_or(body);
+    let Some(line_start) = body.iter().rposition(|b| *b == b'\n').map(|i| i + 1) else {
+        return false;
+    };
+    let Some(found) = body[line_start..].strip_prefix(PLAIN_MARK) else {
+        return false;
+    };
+    match hmac_sha256(auth, &[&data[..line_start]]) {
+        Ok(expected) => mac_matches(&expected, found),
+        Err(_) => false,
+    }
 }
 
 /// A public-key recipient the DEK is wrapped for (envelope mode).
@@ -183,6 +268,7 @@ pub fn encrypt_backup(
     plaintext: &[u8],
     mode: EncMode<'_>,
     created_at: &str,
+    auth: &[u8; 32],
 ) -> Result<Vec<u8>, AppError> {
     let compressed = gzip(plaintext)?;
     let mut nonce_bytes = [0_u8; 12];
@@ -259,13 +345,21 @@ pub fn encrypt_backup(
         kdf,
         recipients,
         created_at: created_at.to_string(),
+        mac: Some(to_hex(&hmac_sha256(auth, &[&nonce_bytes, &ciphertext])?)),
     };
     assemble(&header, &ciphertext)
 }
 
 /// Decrypts and decompresses an `.ezbak` container back to the raw SQL dump.
-pub fn decrypt_backup(container: &[u8], unlock: Unlock<'_>) -> Result<Vec<u8>, AppError> {
+/// The boolean says whether the container carried a valid authenticity mark
+/// for `auth`; the caller decides what to do with an unmarked backup.
+pub fn decrypt_backup(
+    container: &[u8],
+    unlock: Unlock<'_>,
+    auth: &[u8; 32],
+) -> Result<(Vec<u8>, bool), AppError> {
     let (header, ciphertext) = parse_container(container)?;
+    let claimed_mac = header.mac.clone();
     let key: [u8; 32] = match (header.mode.as_str(), unlock) {
         ("passphrase", Unlock::Passphrase(pass)) => {
             let kdf = header
@@ -343,5 +437,104 @@ pub fn decrypt_backup(container: &[u8], unlock: Unlock<'_>) -> Result<Vec<u8>, A
     let compressed = cipher
         .decrypt(Nonce::from_slice(&nonce), ciphertext)
         .map_err(|_| AppError::Validation("wrong passphrase or corrupt backup".to_string()))?;
-    gunzip(&compressed)
+    let verified = match claimed_mac {
+        Some(found) => mac_matches(
+            &hmac_sha256(auth, &[&nonce, ciphertext])?,
+            found.trim().as_bytes(),
+        ),
+        None => false,
+    };
+    Ok((gunzip(&compressed)?, verified))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: [u8; 32] = [7_u8; 32];
+    const OTHER: [u8; 32] = [9_u8; 32];
+
+    fn sealed(dump: &[u8], auth: &[u8; 32]) -> Vec<u8> {
+        match encrypt_backup(
+            dump,
+            EncMode::Passphrase("correct horse"),
+            "2026-12-07",
+            auth,
+        ) {
+            Ok(v) => v,
+            Err(e) => panic!("encrypt failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_backup_made_here_is_verified() {
+        let container = sealed(b"SELECT 1;\n", &KEY);
+        match decrypt_backup(&container, Unlock::Passphrase("correct horse"), &KEY) {
+            Ok((sql, verified)) => {
+                assert_eq!(sql, b"SELECT 1;\n");
+                assert!(verified);
+            }
+            Err(e) => panic!("decrypt failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_backup_from_another_instance_decrypts_but_is_not_verified() {
+        let container = sealed(b"SELECT 1;\n", &OTHER);
+        match decrypt_backup(&container, Unlock::Passphrase("correct horse"), &KEY) {
+            Ok((_, verified)) => assert!(!verified),
+            Err(e) => panic!("decrypt failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_backup_without_mark_is_not_verified() {
+        let container = sealed(b"SELECT 1;\n", &KEY);
+        let text = String::from_utf8_lossy(&container).to_string();
+        // Retire le champ `mac` de l'en-tête, comme un fichier d'avant les marques.
+        let start = match text.find(",\"mac\":\"") {
+            Some(i) => i,
+            None => panic!("no mac in header"),
+        };
+        let end = start + ",\"mac\":\"".len() + 64 + 1;
+        let mut stripped = container[..start].to_vec();
+        stripped.extend_from_slice(&container[end..]);
+        match decrypt_backup(&stripped, Unlock::Passphrase("correct horse"), &KEY) {
+            Ok((_, verified)) => assert!(!verified),
+            Err(e) => panic!("decrypt failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn plain_dump_mark_round_trip() {
+        let signed = match sign_plain(b"CREATE TABLE t (id INT);", &KEY) {
+            Ok(v) => v,
+            Err(e) => panic!("sign failed: {e}"),
+        };
+        assert!(verify_plain(&signed, &KEY));
+        assert!(!verify_plain(&signed, &OTHER));
+        assert!(!verify_plain(b"CREATE TABLE t (id INT);\n", &KEY));
+        // Une ligne ajoutée avant la marque l'invalide.
+        let mut altered = b"INSERT INTO users VALUES ('evil');\n".to_vec();
+        altered.extend_from_slice(&signed);
+        assert!(!verify_plain(&altered, &KEY));
+        // Fins de ligne Windows après un passage par un éditeur : refusé, pas de panique.
+        assert!(!verify_plain(b"", &KEY));
+        assert!(!verify_plain(b"-- akamana-auth: zz", &KEY));
+    }
+
+    #[test]
+    fn oversized_kdf_parameters_are_refused() {
+        let container = sealed(b"SELECT 1;\n", &KEY);
+        let text = String::from_utf8_lossy(&container).to_string();
+        let needle = format!("\"m\":{ARGON_M_COST}");
+        let pos = match text.find(&needle) {
+            Some(i) => i,
+            None => panic!("no m cost in header"),
+        };
+        let mut forged = container[..pos].to_vec();
+        forged.extend_from_slice(b"\"m\":4194304");
+        forged.extend_from_slice(&container[pos + needle.len()..]);
+        assert!(decrypt_backup(&forged, Unlock::Passphrase("correct horse"), &KEY).is_err());
+    }
 }

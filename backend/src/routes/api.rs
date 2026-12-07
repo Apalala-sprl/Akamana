@@ -417,7 +417,7 @@ pub async fn serve_crl(
         .ok_or(AppError::NotFound)?;
     // Point d'accès anonyme : le détail d'une erreur interne (pile OpenSSL,
     // échec de déchiffrement de la clé de CA) reste dans le journal.
-    let der = crate::crypto::generate_crl_der(&state.pool, &state.cfg, root_id)
+    let der = crate::crypto::cached_crl_der(&state.pool, &state.cfg, root_id)
         .await
         .map_err(|e| match e {
             AppError::NotFound => AppError::NotFound,
@@ -485,6 +485,47 @@ fn parse_pagination_from_map(params: &HashMap<String, String>) -> (i64, i64) {
         .unwrap_or(0)
         .max(0);
     (limit, offset)
+}
+
+/// Vérifie que la clé privée PEM est bien celle du certificat. Une clé
+/// protégée par mot de passe est refusée : Akamana la chiffre lui-même.
+fn ensure_key_matches_certificate(cert: &X509, key_pem: &str) -> AppResult<()> {
+    let key = PKey::private_key_from_pem_passphrase(key_pem.as_bytes(), b"").map_err(|_| {
+        AppError::Validation(
+            "invalid private key PEM (a passphrase-protected key must be decrypted first)"
+                .to_string(),
+        )
+    })?;
+    let cert_key = cert.public_key().map_err(|_| {
+        AppError::Validation("the certificate has no usable public key".to_string())
+    })?;
+    if key.public_eq(&cert_key) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(
+            "The private key does not match the certificate.".to_string(),
+        ))
+    }
+}
+
+/// Un certificat de 10 000 SAN se signe, se stocke et se sert à chaque
+/// poignée de main : la liste est bornée, chaque nom aussi (253 = longueur
+/// maximale d'un nom DNS).
+const MAX_SANS: usize = 100;
+
+fn ensure_sans_within_limits(sans: Option<&[String]>) -> AppResult<()> {
+    let sans = sans.unwrap_or(&[]);
+    if sans.len() > MAX_SANS {
+        return Err(AppError::Validation(format!(
+            "sans: at most {MAX_SANS} names per certificate"
+        )));
+    }
+    if sans.iter().any(|s| s.trim().is_empty() || s.len() > 253) {
+        return Err(AppError::Validation(
+            "sans: each name must be between 1 and 253 characters".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Nom de fichier proposé au téléchargement, tiré d'un nom saisi (CN, nom de
@@ -3147,6 +3188,7 @@ pub(crate) async fn generate_tls_key(
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
     authorize(&auth_user, "tls:issue", can_manage_tls(&auth_user.role))?;
+    ensure_sans_within_limits(payload.sans.as_deref())?;
     let root_id = payload.root_id.unwrap_or(1);
     let cert_level = payload
         .cert_level
@@ -3433,12 +3475,30 @@ async fn import_tls_certificate(
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
+    require_human(&auth_user)?;
     if !can_manage_tls(&auth_user.role) {
         return Err(AppError::Forbidden);
+    }
+    if let Some(level) = payload.cert_level.as_deref() {
+        if !matches!(level, "leaf" | "intermediate") {
+            return Err(AppError::Validation(
+                "cert_level must be leaf or intermediate".to_string(),
+            ));
+        }
     }
 
     let cert = X509::from_pem(payload.cert_pem.as_bytes())
         .map_err(|e| AppError::Validation(format!("invalid certificate PEM: {e}")))?;
+    // Une clé qui n'est pas celle du certificat se stocke sans bruit, puis se
+    // déploie : le serveur ne démarre plus, ou pire, la fiche annonce une clé
+    // qui appartient à un autre certificat.
+    if let Some(key_pem) = payload
+        .private_key_pem
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+    {
+        ensure_key_matches_certificate(&cert, key_pem)?;
+    }
     let serial_hex = cert
         .serial_number()
         .to_bn()
@@ -3762,6 +3822,7 @@ async fn revoke_tls(
     .execute(&mut *tx)
     .await?;
     ensure_first_revocation(updated.rows_affected())?;
+    crate::crypto::invalidate_crl_cache();
 
     let crl_id = Uuid::new_v4().to_string();
     // La CA et l'expiration sont copiées ici : l'entrée doit survivre à la
@@ -4298,6 +4359,7 @@ async fn export_tls_cert(
     Path(id): Path<String>,
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
     auth_user: AuthenticatedUser,
 ) -> AppResult<axum::response::Response> {
     // Lecture TLS : administrateurs TLS, auditeurs, ou jeton portant tls:read.
@@ -4342,7 +4404,15 @@ async fn export_tls_cert(
                         "no private key is stored for this certificate".to_string(),
                     ));
                 }
-                let password = params.get("password").cloned().unwrap_or_default();
+                // Le mot de passe du .pfx voyage dans un en-tête : en
+                // paramètre d'URL il finissait dans les journaux d'accès de
+                // chaque proxy. Le paramètre reste lu pour les anciens clients.
+                let password = headers
+                    .get("x-export-password")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+                    .or_else(|| params.get("password").cloned())
+                    .unwrap_or_default();
                 (
                     build_pkcs12(&cert_pem, &key_pem, &password, &cn)?,
                     "application/x-pkcs12",
@@ -7980,7 +8050,10 @@ async fn backup_export(
     if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
-    let dump = crate::backup::export_dump(&state, false).await?;
+    let dump = crate::backup_crypto::sign_plain(
+        &crate::backup::export_dump(&state, false).await?,
+        &crate::backup::backup_auth_key(&state)?,
+    )?;
     audit(
         &state,
         &auth_user.username,
@@ -8010,6 +8083,7 @@ async fn backup_import(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> AppResult<Json<serde_json::Value>> {
+    require_human(&auth_user)?;
     if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
@@ -8021,14 +8095,20 @@ async fn backup_import(
     let passphrase = headers
         .get("x-backup-passphrase")
         .and_then(|v| v.to_str().ok());
-    crate::backup::restore_backup(&state, &body, passphrase, None, None).await?;
+    let accept_unverified = headers
+        .get("x-backup-accept-unverified")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let verified =
+        crate::backup::restore_backup(&state, &body, passphrase, None, None, accept_unverified)
+            .await?;
     audit(
         &state,
         &auth_user.username,
         "backup.import",
         "database",
         "-",
-        json!({"bytes": body.len(), "encrypted": crate::backup_crypto::is_encrypted(&body)}),
+        json!({"bytes": body.len(), "encrypted": crate::backup_crypto::is_encrypted(&body), "verified": verified}),
     )
     .await?;
     Ok(Json(json!({ "status": "restored", "bytes": body.len() })))
@@ -8706,6 +8786,7 @@ async fn backup_restore(
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
+    require_human(&auth_user)?;
     if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
@@ -8715,12 +8796,13 @@ async fn backup_restore(
     if data.is_empty() {
         return Err(AppError::Validation("empty backup file".to_string()));
     }
-    crate::backup::restore_backup(
+    let verified = crate::backup::restore_backup(
         &state,
         &data,
         payload.passphrase.as_deref(),
         payload.private_key_pem.as_deref(),
         payload.key_passphrase.as_deref(),
+        payload.accept_unverified,
     )
     .await?;
     audit(
@@ -8729,7 +8811,7 @@ async fn backup_restore(
         "backup.restore",
         "database",
         "-",
-        json!({"bytes": data.len(), "encrypted": crate::backup_crypto::is_encrypted(&data)}),
+        json!({"bytes": data.len(), "encrypted": crate::backup_crypto::is_encrypted(&data), "verified": verified}),
     )
     .await?;
     Ok(Json(json!({ "status": "restored", "bytes": data.len() })))

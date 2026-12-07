@@ -44,6 +44,17 @@ Plaintext is gzip-compressed then encrypted with **AES-256-GCM**. Two key modes:
 The format is self-describing: a backup can be restored on a **different** instance
 given the passphrase or a recipient private key.
 
+**Authenticity mark.** Encryption says nothing about where a backup comes from: in
+envelope mode a recipient's *public* key is enough to forge a file the instance will
+decrypt, and a plain `.sql` dump is protected by nothing. Every backup therefore
+carries an HMAC-SHA256 under a key derived from `KEY_ENCRYPTION_KEY_B64` — in the
+`.ezbak` header (`mac`, over nonce + ciphertext), or as a final
+`-- akamana-auth: <hex>` comment line in a plain dump. A restore refuses a backup
+without a valid mark unless the operator confirms (`accept_unverified: true` in
+`POST /backup/restore`, header `X-Backup-Accept-Unverified: true` on
+`POST /backup/import`); the audit entry records `verified`. Backups made before the
+mark existed, or on an instance with another KEK, need that confirmation.
+
 ## 4. Off-box destinations (`backup_remote.rs`)
 
 Two destination types, configured in Settings (per feature — see §6):
@@ -104,6 +115,8 @@ The same remote machinery is reused by two other publishers:
 2. To rebuild elsewhere you need: a backup file **+** its passphrase or a recipient
    private key (if encrypted) **+** the original `KEY_ENCRYPTION_KEY_B64` (and
    `JWT_SECRET` to keep sessions/token semantics).
+   An instance with the same KEK also recognises the backup's authenticity mark; with
+   another KEK the restore asks for an explicit confirmation.
 3. After a restore, restart the service so migrations re-verify and background tasks
    pick up fresh state.
 4. Backups do **not** include `/data` files (addons, crypto_options.json) — keep those

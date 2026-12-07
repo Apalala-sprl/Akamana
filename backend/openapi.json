@@ -51,10 +51,10 @@
           "common_name": { "type": "string", "example": "web01.example.com" },
           "valid_days": { "type": "integer", "example": 365 },
           "root_id": { "type": "integer", "description": "Issuing root/intermediate id (default 1)" },
-          "cert_level": { "type": "string", "enum": ["leaf", "intermediate"], "default": "leaf" },
+          "cert_level": { "type": "string", "enum": ["leaf", "intermediate"], "default": "leaf", "description": "intermediate is refused for API tokens: creating a CA requires a signed-in administrator." },
           "cipher": { "type": "string", "enum": ["ed25519", "rsa", "ecdsa_p256"] },
           "key_length": { "type": "integer" },
-          "sans": { "type": "array", "items": { "type": "string" } },
+          "sans": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 253 } },
           "purpose": { "type": "string", "enum": ["server", "client", "both"] },
           "publish_private_key": { "type": "boolean" }
         }

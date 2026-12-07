@@ -90,7 +90,7 @@ pub struct SshMaterial {
     pub valid_to: chrono::DateTime<Utc>,
 }
 
-fn encryption_key(cfg: &Config) -> Result<[u8; 32], AppError> {
+pub(crate) fn encryption_key(cfg: &Config) -> Result<[u8; 32], AppError> {
     let bytes = STANDARD
         .decode(&cfg.key_encryption_key_b64)
         .map_err(|_| AppError::Internal("invalid KEY_ENCRYPTION_KEY_B64".to_string()))?;
@@ -1517,6 +1517,43 @@ fn to_offset(dt: chrono::DateTime<Utc>) -> Result<time::OffsetDateTime, AppError
 
 /// Generates a signed X.509 CRL (DER) for the CA `root_id`, listing the revoked
 /// serials of certificates issued under it. Signed with the root's key via rcgen.
+/// CRL servie aux clients anonymes, gardée 30 secondes : chaque génération
+/// déchiffre la clé de la CA et signe. Sans ce tampon, une boucle de requêtes
+/// sur `/crl/<id>.crl` occupait le processeur et la base à volonté. Une
+/// révocation vide le tampon, donc la CRL servie n'est jamais en retard sur
+/// une révocation faite ici.
+type CrlCache = std::sync::Mutex<std::collections::HashMap<i32, (std::time::Instant, Vec<u8>)>>;
+static CRL_CACHE: std::sync::OnceLock<CrlCache> = std::sync::OnceLock::new();
+const CRL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub async fn cached_crl_der(
+    pool: &MySqlPool,
+    cfg: &Config,
+    root_id: i32,
+) -> Result<Vec<u8>, AppError> {
+    let cache = CRL_CACHE.get_or_init(Default::default);
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, der)) = guard.get(&root_id) {
+            if at.elapsed() < CRL_CACHE_TTL {
+                return Ok(der.clone());
+            }
+        }
+    }
+    let der = generate_crl_der(pool, cfg, root_id).await?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(root_id, (std::time::Instant::now(), der.clone()));
+    }
+    Ok(der)
+}
+
+pub fn invalidate_crl_cache() {
+    if let Some(cache) = CRL_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.clear();
+        }
+    }
+}
+
 pub async fn generate_crl_der(
     pool: &MySqlPool,
     cfg: &Config,

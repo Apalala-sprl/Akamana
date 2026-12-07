@@ -25,8 +25,34 @@ pub enum AppError {
     Conflict(String),
     #[error("database failure")]
     Database(#[from] sqlx::Error),
+    /// Échec d'une opération sur un hôte distant (SSH, SFTP, certbot,
+    /// restauration) : le message est le diagnostic que l'opérateur attend —
+    /// « connexion refusée », la sortie de la commande distante — et il lui
+    /// est renvoyé tel quel.
+    #[error("remote operation failed: {0}")]
+    Remote(String),
+    /// Défaut interne. Le détail (pile OpenSSL, sortie d'un outil, chemin)
+    /// part au journal ; le client ne reçoit que le libellé, voir
+    /// `public_internal_message`.
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+/// Ce qu'un client voit d'une erreur interne : le libellé écrit dans le code,
+/// jamais ce qui suit le premier « : » — c'est là que se trouve le texte de
+/// la bibliothèque ou de l'outil appelé.
+fn public_internal_message(detail: &str) -> String {
+    let label = detail.split(": ").next().unwrap_or("").trim();
+    let plain = !label.is_empty()
+        && label.len() <= 80
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '\'' | '#' | '.'));
+    if plain {
+        label.to_string()
+    } else {
+        "internal error".to_string()
+    }
 }
 
 #[derive(Serialize)]
@@ -50,11 +76,21 @@ impl IntoResponse for AppError {
             Self::Validation(m) => (StatusCode::BAD_REQUEST, m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
-            Self::Database(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "database operation failed".to_string(),
-            ),
-            Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+            Self::Database(e) => {
+                tracing::error!("database_error: {e}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "database operation failed".to_string(),
+                )
+            }
+            Self::Remote(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+            Self::Internal(m) => {
+                tracing::error!("internal_error: {m}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    public_internal_message(&m),
+                )
+            }
         };
 
         (status, Json(ErrorResponse { error: msg })).into_response()
@@ -123,8 +159,27 @@ fn contrainte(err: &validator::ValidationError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::AppError;
+    use super::{public_internal_message, AppError};
     use axum::{http::StatusCode, response::IntoResponse};
+
+    #[test]
+    fn an_internal_error_shows_its_label_only() {
+        assert_eq!(
+            public_internal_message("leaf sign failed: error:0A000086:SSL routines"),
+            "leaf sign failed"
+        );
+        assert_eq!(
+            public_internal_message("mariadb-dump failed: Access denied for user 'x'@'10.0.0.3'"),
+            "mariadb-dump failed"
+        );
+        assert_eq!(
+            public_internal_message("could not parse DATABASE_URL"),
+            "could not parse DATABASE_URL"
+        );
+        // Un libellé qui contient autre chose que du texte simple n'est pas un libellé.
+        assert_eq!(public_internal_message("/data/x <y>"), "internal error");
+        assert_eq!(public_internal_message(""), "internal error");
+    }
 
     #[test]
     fn conflict_maps_to_409() {

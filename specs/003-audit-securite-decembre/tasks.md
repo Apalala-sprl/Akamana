@@ -13,7 +13,7 @@
 - [x] T11 Interface : nouvelle session après changement de mot de passe, 10 messages traduits, busters `app.js?v=63`, `i18n-fr.js?v=15`
 - [x] T12 Documentation : `.env.example`, `docs/environments.md` (`TRUSTED_PROXY_IPS`)
 - [x] T13 `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test` complets (56 tests)
-- [ ] T14 OpenAPI / `docs/api_reference.md` : réponse de `POST /users/me/password`, intermédiaire réservé à un humain — non fait
+- [x] T14 `docs/api_reference.md` : réponse de `POST /users/me/password`, intermédiaire réservé à un humain (fait avec la spec 004, OpenAPI compris pour `cert_level`)
 - [ ] T15 Test (s10) : ajouter `172.30.0.1` à `TRUSTED_PROXY_IPS` dans `config/akamana.env` — à faire par Emmanuel
 - [ ] T16 Vérification sur Test : migration 030 appliquée, connexion, changement de mot de passe, émission d'un certificat par jeton
 - [ ] T17 Validation par Emmanuel, `TRUSTED_PROXY_IPS` de Valid et Prod, puis promotion (Emmanuel seul)

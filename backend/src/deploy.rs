@@ -189,7 +189,7 @@ async fn run_deployment_inner(
         )
         .await?;
         if code != 0 || !out.contains("OK") {
-            return Err(AppError::Internal(format!(
+            return Err(AppError::Remote(format!(
                 "user {} cannot run sudo without a password on {}, or coreutils `install` is missing: {}",
                 target.username,
                 target.host,
@@ -206,7 +206,7 @@ async fn run_deployment_inner(
         )
         .await?;
         if code != 0 || !out.contains("OK") {
-            return Err(AppError::Internal(format!(
+            return Err(AppError::Remote(format!(
                 "staging directory {staging_dir} could not be created or written to: {}",
                 out.trim()
             )));
@@ -252,11 +252,11 @@ async fn run_deployment_inner(
         let (code, out) = exec_command(&handle, &probe).await?;
         if code != 0 || !out.contains("OK") {
             return Err(match &target.escalation {
-                Escalation::Direct => AppError::Internal(format!(
+                Escalation::Direct => AppError::Remote(format!(
                     "directory {dir} is missing or not writable for the deployment user"
                 )),
                 Escalation::Sudo { .. } => {
-                    AppError::Internal(format!("directory {dir} does not exist on the host"))
+                    AppError::Remote(format!("directory {dir} does not exist on the host"))
                 }
             });
         }
@@ -339,7 +339,7 @@ async fn run_deployment_inner(
             let (code, out) =
                 exec_command(&handle, &privileged_command(&target.escalation, reload)).await?;
             if code != 0 {
-                return Err(AppError::Internal(format!(
+                return Err(AppError::Remote(format!(
                     "reload command exited with status {code}: {out}"
                 )));
             }
@@ -638,7 +638,7 @@ async fn connect(
     let seen = crate::ssh_hostkey::SeenHostKey::new();
     let mut handle = client::connect(config, (host, port), ClientHandler { seen: seen.clone() })
         .await
-        .map_err(|e| AppError::Internal(format!("SSH connect failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SSH connect failed: {e}")))?;
 
     // Avant l'authentification : la clé privée de déploiement ne part pas vers
     // un hôte dont la clé a changé.
@@ -650,22 +650,20 @@ async fn connect(
             passphrase,
         } => {
             let key = russh_keys::decode_secret_key(private_key_pem, passphrase.as_deref())
-                .map_err(|e| AppError::Internal(format!("invalid SSH private key: {e}")))?;
+                .map_err(|e| AppError::Remote(format!("invalid SSH private key: {e}")))?;
             handle
                 .authenticate_publickey(username, Arc::new(key))
                 .await
-                .map_err(|e| AppError::Internal(format!("SSH key auth error: {e}")))?
+                .map_err(|e| AppError::Remote(format!("SSH key auth error: {e}")))?
         }
         SshAuth::Password(pw) => handle
             .authenticate_password(username, pw)
             .await
-            .map_err(|e| AppError::Internal(format!("SSH password auth error: {e}")))?,
+            .map_err(|e| AppError::Remote(format!("SSH password auth error: {e}")))?,
     };
 
     if !authenticated {
-        return Err(AppError::Internal(
-            "SSH authentication rejected".to_string(),
-        ));
+        return Err(AppError::Remote("SSH authentication rejected".to_string()));
     }
     Ok(handle)
 }
@@ -762,11 +760,11 @@ async fn exec_command(
     let mut channel = handle
         .channel_open_session()
         .await
-        .map_err(|e| AppError::Internal(format!("channel open failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("channel open failed: {e}")))?;
     channel
         .exec(true, command)
         .await
-        .map_err(|e| AppError::Internal(format!("exec failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("exec failed: {e}")))?;
     let mut output = String::new();
     let mut code: i32 = -1;
     while let Some(msg) = channel.wait().await {
@@ -815,19 +813,19 @@ async fn write_remote_file(
     let mut channel = handle
         .channel_open_session()
         .await
-        .map_err(|e| AppError::Internal(format!("channel open failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("channel open failed: {e}")))?;
     channel
         .exec(true, command.as_str())
         .await
-        .map_err(|e| AppError::Internal(format!("exec failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("exec failed: {e}")))?;
     channel
         .data(data)
         .await
-        .map_err(|e| AppError::Internal(format!("data write failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("data write failed: {e}")))?;
     channel
         .eof()
         .await
-        .map_err(|e| AppError::Internal(format!("eof failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("eof failed: {e}")))?;
 
     let mut code: i32 = -1;
     let mut stderr = String::new();
@@ -842,7 +840,7 @@ async fn write_remote_file(
         }
     }
     if code != 0 {
-        return Err(AppError::Internal(format!(
+        return Err(AppError::Remote(format!(
             "writing {label} to {path} failed (status {code}): {stderr}"
         )));
     }
@@ -1074,7 +1072,7 @@ async fn run_certbot_inner(
         .rev()
         .collect::<String>();
     if code != 0 {
-        return Err(AppError::Internal(format!(
+        return Err(AppError::Remote(format!(
             "certbot exited with status {code}: {tail}"
         )));
     }

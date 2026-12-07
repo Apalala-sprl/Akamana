@@ -731,6 +731,9 @@ pub struct RestoreBackupRequest {
     #[validate(length(max = 32768))]
     pub private_key_pem: Option<String>,
     pub key_passphrase: Option<String>,
+    /// Restore even though the backup lacks this instance's authenticity mark.
+    #[serde(default)]
+    pub accept_unverified: bool,
 }
 
 #[derive(Debug, Deserialize, Validate)]

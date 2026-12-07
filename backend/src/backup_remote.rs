@@ -148,7 +148,7 @@ async fn sftp_connect(
         BackupSshHandler { seen: seen.clone() },
     )
     .await
-    .map_err(|e| AppError::Internal(format!("SFTP connect failed: {e}")))?;
+    .map_err(|e| AppError::Remote(format!("SFTP connect failed: {e}")))?;
 
     crate::ssh_hostkey::verify(pool, &cfg.host, cfg.port, &seen).await?;
 
@@ -162,12 +162,12 @@ async fn sftp_connect(
             handle
                 .authenticate_publickey(&cfg.username, Arc::new(key))
                 .await
-                .map_err(|e| AppError::Internal(format!("SFTP key auth error: {e}")))?
+                .map_err(|e| AppError::Remote(format!("SFTP key auth error: {e}")))?
         }
         SftpAuth::Password(pw) => handle
             .authenticate_password(&cfg.username, pw)
             .await
-            .map_err(|e| AppError::Internal(format!("SFTP password auth error: {e}")))?,
+            .map_err(|e| AppError::Remote(format!("SFTP password auth error: {e}")))?,
     };
     if !authenticated {
         return Err(AppError::Validation(
@@ -178,14 +178,14 @@ async fn sftp_connect(
     let channel = handle
         .channel_open_session()
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP channel open failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SFTP channel open failed: {e}")))?;
     channel
         .request_subsystem(true, "sftp")
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP subsystem request failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SFTP subsystem request failed: {e}")))?;
     russh_sftp::client::SftpSession::new(channel.into_stream())
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP session init failed: {e}")))
+        .map_err(|e| AppError::Remote(format!("SFTP session init failed: {e}")))
 }
 
 fn join_remote(dir: &str, name: &str) -> String {
@@ -211,16 +211,16 @@ async fn push_sftp(
     let mut file = sftp
         .create(&path)
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP create failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SFTP create failed: {e}")))?;
     file.write_all(data)
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP write failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SFTP write failed: {e}")))?;
     file.flush()
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP flush failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SFTP flush failed: {e}")))?;
     file.shutdown()
         .await
-        .map_err(|e| AppError::Internal(format!("SFTP close failed: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("SFTP close failed: {e}")))?;
 
     // Prune old backups beyond retention.
     if let Ok(entries) = sftp.read_dir(&cfg.remote_dir).await {
@@ -231,7 +231,9 @@ async fn push_sftp(
             .collect();
         names.sort();
         names.reverse();
-        for old in names.into_iter().skip(cfg.retention) {
+        // Borné comme la destination locale : une rétention à 0 supprimait
+        // la sauvegarde qui venait d'être envoyée.
+        for old in names.into_iter().skip(cfg.retention.clamp(1, 100)) {
             let _ = sftp.remove_file(&join_remote(&cfg.remote_dir, &old)).await;
         }
     }
@@ -245,7 +247,7 @@ fn push_path(dir: &str, filename: &str, data: &[u8], retention: usize) -> Result
     })?;
     let target = base.join(filename);
     std::fs::write(&target, data)
-        .map_err(|e| AppError::Internal(format!("cannot write to remote path: {e}")))?;
+        .map_err(|e| AppError::Remote(format!("cannot write to remote path: {e}")))?;
 
     // Prune old backups beyond retention.
     if let Ok(entries) = std::fs::read_dir(base) {
@@ -313,7 +315,7 @@ pub async fn test_remote(state: &AppState, prefix: &str) -> Result<String, AppEr
                 .map_err(|e| AppError::Validation(format!("SFTP write test failed: {e}")))?;
             file.shutdown()
                 .await
-                .map_err(|e| AppError::Internal(format!("SFTP close failed: {e}")))?;
+                .map_err(|e| AppError::Remote(format!("SFTP close failed: {e}")))?;
             let _ = sftp.remove_file(&path).await;
             Ok(format!(
                 "sftp OK: {}@{}:{}",

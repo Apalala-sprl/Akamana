@@ -104,12 +104,16 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
     let days_before = read_setting(&state.pool, "notify_days_before")
         .await?
         .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(30);
+        .unwrap_or(30)
+        // Borné : `Duration::days` panique sur une valeur démesurée, et le
+        // réglage vient de la base.
+        .clamp(1, 3650);
 
     let cooldown_hours = read_setting(&state.pool, "notify_cooldown_hours")
         .await?
         .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(24);
+        .unwrap_or(24)
+        .clamp(1, 8760);
 
     let now = Utc::now().naive_utc();
     let threshold = (Utc::now() + Duration::days(days_before)).naive_utc();

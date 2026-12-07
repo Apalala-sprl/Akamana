@@ -79,7 +79,10 @@ Machine-readable spec: `GET /api/v1/openapi.json` (OpenAPI 3.1, public). Committ
 - `POST /certificates/tls/import` import existing TLS certificate (+ optional private key)
 - `GET /certificates/ssh?limit=&offset=` list SSH certs (default `limit=200`, max `1000`)
 - `GET /crypto/options` configurable TLS/SSH options (ciphers, key lengths)
-- `GET /certificates/tls/{id}` detail: `id`, `common_name`, `serial_hex`, `valid_from`, `valid_to`, `cert_pem`, `private_key_pem` (or `not published`), `allow_private_key_export`
+- `GET /certificates/tls/{id}` detail: `id`, `common_name`, `serial_hex`, `valid_from`, `valid_to`, `cert_pem`, `allow_private_key_export`; `private_key_pem` only for a signed-in TLS administrator (never for an API token or an auditor), and each such read is audited
+- `GET /certificates/tls/{id}/export?format=pkcs12` the `.pfx` password goes in the `X-Export-Password` header (the `password` query parameter is still read, but a URL ends up in access logs)
+- `POST /keys/tls` with `cert_level: intermediate` is for a signed-in administrator only; `sans` holds at most 100 names
+- `POST /certificates/tls/import` signed-in administrator only; a supplied private key must match the certificate
 - `GET /certificates/ssh/{id}`
 - `DELETE /certificates/tls/{id}`
 - `DELETE /certificates/ssh/{id}`
@@ -101,7 +104,7 @@ Machine-readable spec: `GET /api/v1/openapi.json` (OpenAPI 3.1, public). Committ
 - `POST /users/{id}/password` reset user password (admin)
 - `DELETE /users/{id}` delete user (admin)
 - `GET /users/me`
-- `POST /users/me/password`
+- `POST /users/me/password` body `old_password`, `new_password`; ends every other session of the account and returns a fresh session (`access_token`, `token_type`, `expires_in_seconds`, `username`, `role`)
 - `POST /users/me/picture`
 - `DELETE /users/me/picture`
 

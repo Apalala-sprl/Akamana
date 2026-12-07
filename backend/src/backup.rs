@@ -165,7 +165,7 @@ pub async fn import_dump(state: &AppState, sql: &[u8]) -> Result<(), AppError> {
         .await
         .map_err(|e| AppError::Internal(format!("restore wait failed: {e}")))?;
     if !out.status.success() {
-        return Err(AppError::Internal(format!(
+        return Err(AppError::Remote(format!(
             "restore failed: {}",
             String::from_utf8_lossy(&out.stderr)
         )));
@@ -247,14 +247,19 @@ pub async fn run_backup(
     }
 
     let ts = Utc::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let auth = backup_auth_key(state)?;
     // Encrypt at rest per the configured mode (passphrase or envelope), else plain SQL.
     let (name, payload) = match resolve_enc_mode(state).await? {
-        ResolvedEnc::None => (format!("akamana-{ts}.sql"), dump),
+        ResolvedEnc::None => (
+            format!("akamana-{ts}.sql"),
+            crate::backup_crypto::sign_plain(&dump, &auth)?,
+        ),
         ResolvedEnc::Passphrase(pass) => {
             let enc = crate::backup_crypto::encrypt_backup(
                 &dump,
                 crate::backup_crypto::EncMode::Passphrase(&pass),
                 &Utc::now().to_rfc3339(),
+                &auth,
             )?;
             (format!("akamana-{ts}.sql.ezbak"), enc)
         }
@@ -263,6 +268,7 @@ pub async fn run_backup(
                 &dump,
                 crate::backup_crypto::EncMode::Envelope(&recips),
                 &Utc::now().to_rfc3339(),
+                &auth,
             )?;
             (format!("akamana-{ts}.sql.ezbak"), enc)
         }
@@ -390,14 +396,21 @@ pub async fn resolve_enc_mode(state: &AppState) -> Result<ResolvedEnc, AppError>
 /// containers. For passphrase backups, `passphrase` overrides the stored one;
 /// for envelope backups, a recipient `private_key_pem` (with optional
 /// `key_passphrase`) is required.
+///
+/// Returns whether the backup carried this instance's authenticity mark. A
+/// backup without it (made elsewhere, made before marks existed, or altered)
+/// is refused unless `accept_unverified` is set: what gets restored replaces
+/// every account and every key.
 pub async fn restore_backup(
     state: &AppState,
     data: &[u8],
     passphrase: Option<&str>,
     private_key_pem: Option<&str>,
     key_passphrase: Option<&str>,
-) -> Result<(), AppError> {
-    let sql = if crate::backup_crypto::is_encrypted(data) {
+    accept_unverified: bool,
+) -> Result<bool, AppError> {
+    let auth = backup_auth_key(state)?;
+    let (sql, verified) = if crate::backup_crypto::is_encrypted(data) {
         if let Some(pem) = private_key_pem.filter(|p| !p.trim().is_empty()) {
             crate::backup_crypto::decrypt_backup(
                 data,
@@ -405,6 +418,7 @@ pub async fn restore_backup(
                     pem,
                     passphrase: key_passphrase.filter(|p| !p.is_empty()),
                 },
+                &auth,
             )?
         } else {
             let owned;
@@ -422,12 +436,29 @@ pub async fn restore_backup(
             crate::backup_crypto::decrypt_backup(
                 data,
                 crate::backup_crypto::Unlock::Passphrase(pass),
+                &auth,
             )?
         }
     } else {
-        data.to_vec()
+        (
+            data.to_vec(),
+            crate::backup_crypto::verify_plain(data, &auth),
+        )
     };
-    import_dump(state, &sql).await
+    if !verified && !accept_unverified {
+        return Err(AppError::Validation(UNVERIFIED_BACKUP.to_string()));
+    }
+    import_dump(state, &sql).await?;
+    Ok(verified)
+}
+
+/// Message d'un refus de restauration faute de marque d'authenticité.
+/// L'interface le reconnaît pour demander une confirmation explicite.
+pub const UNVERIFIED_BACKUP: &str = "This backup does not carry this instance's authenticity mark: it was made elsewhere, made before marks existed, or altered. Restore it only if you trust where it comes from.";
+
+/// Clé d'authenticité des sauvegardes, dérivée de la KEK de l'instance.
+pub fn backup_auth_key(state: &AppState) -> Result<[u8; 32], AppError> {
+    crate::backup_crypto::auth_key(&crate::crypto::encryption_key(&state.cfg)?)
 }
 
 pub fn start(state: AppState) {

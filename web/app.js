@@ -60,6 +60,43 @@ const LOG_TABLE_CONFIG = {
   },
 };
 
+/* Commande d'installation de la racine sur un hôte Linux.
+ *
+ * L'hôte ne fait pas encore confiance à la racine : c'est justement ce qu'on
+ * installe, donc curl ne peut pas vérifier le certificat du serveur (-k). Sans
+ * autre contrôle, quiconque se place sur le chemin sert SA racine et devient
+ * autorité de confiance sur la machine. La commande porte donc l'empreinte
+ * SHA-256 du fichier, calculée ici dans la session authentifiée de
+ * l'opérateur : le fichier téléchargé n'est installé que s'il correspond.
+ * Sans empreinte (calcul impossible), pas de -k : la commande échoue plutôt
+ * que d'installer à l'aveugle.
+ */
+function rootInstallCommand(url, sha, dest, refresh, prepare) {
+  const before = prepare ? `${prepare} && ` : "";
+  const after = refresh ? ` && ${refresh}` : "";
+  if (!sha) {
+    return `sudo sh -c '${before}curl -fsSL -o ${dest} "${url}"${after}'`;
+  }
+  return `sudo sh -c '${before}t=$(mktemp) && curl -fsSLk -o "$t" "${url}" && echo "${sha}  $t" | sha256sum -c - && install -m 0644 "$t" ${dest}${after}; r=$?; rm -f "$t"; exit $r'`;
+}
+
+/* Adresse publique utilisable dans une commande shell : https, un nom d'hôte
+ * et un port, rien d'autre. Le réglage public_base_url est saisi librement ;
+ * une apostrophe y suffirait à sortir de la commande que l'opérateur colle
+ * dans un terminal root. */
+function safeBaseUrl(raw) {
+  let base = String(raw || "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(base)) base = `https://${base}`;
+  base = base.replace(/^http:\/\//i, "https://");
+  return /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(base) ? base : window.location.origin;
+}
+
+async function sha256Hex(buffer) {
+  if (!(window.crypto && window.crypto.subtle)) return "";
+  const digest = await window.crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 const OS_INFO = {
   windows: {
     title: "Windows",
@@ -91,8 +128,8 @@ const OS_INFO = {
       "Run sudo update-ca-certificates.",
       "Restart services using TLS if needed.",
     ],
-    command: (base, rootId) =>
-      `sudo sh -c 'curl -fsSLk -o /usr/local/share/ca-certificates/akamana-root.crt "${base}/api/v1/certificates/root/download/linux?root_id=${rootId}" && update-ca-certificates'`,
+    command: (url, sha) =>
+      rootInstallCommand(url, sha, "/usr/local/share/ca-certificates/akamana-root.crt", "update-ca-certificates"),
   },
   linux_rhel: {
     title: "Linux (RHEL / Fedora / CentOS)",
@@ -104,8 +141,8 @@ const OS_INFO = {
       "Run sudo update-ca-trust extract.",
       "Restart services using TLS if needed.",
     ],
-    command: (base, rootId) =>
-      `sudo sh -c 'curl -fsSLk -o /etc/pki/ca-trust/source/anchors/akamana-root.crt "${base}/api/v1/certificates/root/download/linux?root_id=${rootId}" && update-ca-trust extract'`,
+    command: (url, sha) =>
+      rootInstallCommand(url, sha, "/etc/pki/ca-trust/source/anchors/akamana-root.crt", "update-ca-trust extract"),
   },
   docker: {
     title: "Docker registry (any Linux)",
@@ -117,8 +154,8 @@ const OS_INFO = {
       "No restart needed: the next docker pull picks it up.",
       "For system-wide trust (curl, git, apt), use the Debian or RHEL instructions instead and restart Docker.",
     ],
-    command: (base, rootId) =>
-      `sudo sh -c 'mkdir -p /etc/docker/certs.d/REGISTRY_HOST && curl -fsSLk -o /etc/docker/certs.d/REGISTRY_HOST/ca.crt "${base}/api/v1/certificates/root/download/linux?root_id=${rootId}"'`,
+    command: (url, sha) =>
+      rootInstallCommand(url, sha, "/etc/docker/certs.d/REGISTRY_HOST/ca.crt", "", "mkdir -p /etc/docker/certs.d/REGISTRY_HOST"),
   },
   ios: {
     title: "iOS",
@@ -891,12 +928,21 @@ function renderDeploy(privateMode) {
     if (typeof cfg.command === "function") {
       // Sans schéma, ou en http, un curl -f s'arrêterait sur la redirection
       // 301 de nginx : on force https, le seul que le serveur accepte.
-      let base = (state.defaults && state.defaults.public_base_url) || window.location.origin;
-      base = base.trim().replace(/\/+$/, "");
-      if (!/^https?:\/\//i.test(base)) base = `https://${base}`;
-      base = base.replace(/^http:\/\//i, "https://");
-      cmdPre.textContent = cfg.command(base, state.selectedRootId);
+      const base = safeBaseUrl((state.defaults && state.defaults.public_base_url) || window.location.origin);
+      const rootId = encodeURIComponent(String(state.selectedRootId));
+      const path = `/api/v1/certificates/root/download/linux?root_id=${rootId}`;
+      cmdPre.textContent = "Computing the certificate fingerprint…";
       cmdWrap.hidden = false;
+      // L'empreinte est celle du fichier servi à CETTE session ; un rendu plus
+      // récent (autre racine, autre système) rend celui-ci caduc.
+      const ticket = (cmdPre._ticket = (cmdPre._ticket || 0) + 1);
+      fetch(path)
+        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((buf) => sha256Hex(buf))
+        .catch(() => "")
+        .then((sha) => {
+          if (cmdPre._ticket === ticket) cmdPre.textContent = cfg.command(`${base}${path}`, sha);
+        });
     } else {
       cmdWrap.hidden = true;
     }
@@ -2229,10 +2275,8 @@ function deployOtherFormats(guide, keyAvailable) {
   const pfx = bouton("PKCS#12 (.pfx)", "Downloading certificate + key (PKCS#12)", async () => {
     const pw = prompt("Password to protect the .pfx (blank = none):");
     if (pw === null) return;
-    await downloadApi(
-      `/api/v1/certificates/tls/${id}/export?format=pkcs12&password=${encodeURIComponent(pw)}`,
-      "certificate.pfx",
-    );
+    // En en-tête, pas dans l'URL : une URL finit dans les journaux d'accès.
+    await downloadApi(`/api/v1/certificates/tls/${id}/export?format=pkcs12`, "certificate.pfx", pfxPasswordHeader(pw));
   });
   pfx.disabled = !keyAvailable;
   if (!keyAvailable) pfx.title = "Private key export is disabled for this certificate.";
@@ -2808,6 +2852,14 @@ async function loadBackupList() {
   });
 }
 
+/* Le serveur refuse une sauvegarde qui ne porte pas la marque de cette
+ * instance. L'opérateur peut passer outre, en le disant. */
+const UNVERIFIED_BACKUP_PREFIX = "This backup does not carry this instance's authenticity mark";
+function confirmUnverifiedBackup(message) {
+  return String(message || "").startsWith(UNVERIFIED_BACKUP_PREFIX)
+    && confirm(`${message}\n\nRestore it anyway?`);
+}
+
 async function importBackupFile(file) {
   if (!file) return;
   if (!confirm(`Restore the database from "${file.name}"? This OVERWRITES current data.`)) return;
@@ -2823,10 +2875,21 @@ async function importBackupFile(file) {
       el("backup-output").textContent = "Restoring...";
       try {
         const buf = await file.arrayBuffer();
-        await api("/api/v1/backup/restore", {
+        const send = (acceptUnverified) => api("/api/v1/backup/restore", {
           method: "POST",
-          body: JSON.stringify({ data_b64: arrayBufferToBase64(buf), private_key_pem: pem, key_passphrase: keyPass || null }),
+          body: JSON.stringify({
+            data_b64: arrayBufferToBase64(buf),
+            private_key_pem: pem,
+            key_passphrase: keyPass || null,
+            accept_unverified: acceptUnverified,
+          }),
         });
+        try {
+          await send(false);
+        } catch (err) {
+          if (!confirmUnverifiedBackup(err.message)) throw err;
+          await send(true);
+        }
         el("backup-output").textContent = "Database restored. Reloading…";
         setTimeout(() => window.location.reload(), 1200);
       } catch (err) {
@@ -2840,12 +2903,21 @@ async function importBackupFile(file) {
   el("backup-output").textContent = "Restoring...";
   try {
     const buf = await file.arrayBuffer();
-    const res = await fetch("/api/v1/backup/import", { method: "POST", headers, body: buf });
-    const txt = await res.text();
-    if (!res.ok) {
-      let msg = txt;
-      try { msg = JSON.parse(txt).error || txt; } catch (_) {}
-      throw new Error(msg || `HTTP ${res.status}`);
+    const send = async (acceptUnverified) => {
+      const h = acceptUnverified ? { ...headers, "X-Backup-Accept-Unverified": "true" } : headers;
+      const res = await fetch("/api/v1/backup/import", { method: "POST", headers: h, body: buf });
+      const txt = await res.text();
+      if (!res.ok) {
+        let msg = txt;
+        try { msg = JSON.parse(txt).error || txt; } catch (_) {}
+        throw new Error(msg || `HTTP ${res.status}`);
+      }
+    };
+    try {
+      await send(false);
+    } catch (err) {
+      if (!confirmUnverifiedBackup(err.message)) throw err;
+      await send(true);
     }
     el("backup-output").textContent = "Database restored. Reloading…";
     setTimeout(() => window.location.reload(), 1200);
@@ -3287,8 +3359,16 @@ async function loadMachinesPage() {
   renderMonEditor();
 }
 
-async function downloadApi(path, fallbackName) {
-  const headers = {};
+/* Un en-tête HTTP ne porte que de l'ASCII imprimable : un mot de passe qui
+ * sort de là est refusé ici plutôt que tronqué en silence. */
+function pfxPasswordHeader(pw) {
+  if (!pw) return {};
+  if (!/^[\x20-\x7e]*$/.test(pw)) throw new Error("The .pfx password may only contain printable ASCII characters.");
+  return { "X-Export-Password": pw };
+}
+
+async function downloadApi(path, fallbackName, extraHeaders) {
+  const headers = { ...(extraHeaders || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   const res = await fetch(path, { headers });
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
@@ -5606,14 +5686,14 @@ function bindEvents() {
   el("act-export-format-btn").addEventListener("click", async () => {
     if (!state.selected || state.selected.is_root_row || state.tab !== "tls") return;
     const fmt = el("act-export-format").value;
-    let path = `/api/v1/certificates/tls/${state.selected.id}/export?format=${fmt}`;
+    const path = `/api/v1/certificates/tls/${state.selected.id}/export?format=${fmt}`;
+    let extra;
     if (fmt === "pkcs12") {
-      const pw = prompt("Password to protect the .pfx (blank = none):") || "";
-      path += `&password=${encodeURIComponent(pw)}`;
+      extra = pfxPasswordHeader(prompt("Password to protect the .pfx (blank = none):") || "");
     }
     const ext = fmt === "pkcs12" ? "pfx" : fmt;
     await runCertAction(`Exporting certificate (${fmt})`, async () => {
-      await downloadApi(path, `${state.selected.id}.${ext}`);
+      await downloadApi(path, `${state.selected.id}.${ext}`, extra);
     });
   });
 
