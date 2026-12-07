@@ -14,7 +14,7 @@
 - [x] T12 Documentation : `.env.example`, `docs/environments.md` (`TRUSTED_PROXY_IPS`)
 - [x] T13 `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test` complets (56 tests)
 - [x] T14 `docs/api_reference.md` : réponse de `POST /users/me/password`, intermédiaire réservé à un humain (fait avec la spec 004, OpenAPI compris pour `cert_level`)
-- [ ] T15 Test (s10) : ajouter `172.30.0.1` à `TRUSTED_PROXY_IPS` dans `config/akamana.env` — à faire par Emmanuel
+- [x] T15 Test (s10) : `TRUSTED_PROXY_IPS=127.0.0.1,172.30.0.1` dans `config/akamana.env` (sauvegarde `.bak-20261207`), stack redéployée le 2026-12-07 ; le journal porte l’adresse réelle du client et ignore un `X-Forwarded-For` forgé
 - [ ] T16 Vérification sur Test : migration 030 appliquée, connexion, changement de mot de passe, émission d'un certificat par jeton
 - [ ] T17 Validation par Emmanuel, `TRUSTED_PROXY_IPS` de Valid et Prod, puis promotion (Emmanuel seul)
 - [ ] T18 Failles laissées ouvertes : liste remise à Emmanuel hors dépôt, à planifier
