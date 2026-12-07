@@ -80,6 +80,8 @@ pub async fn export_dump(state: &AppState, ignore_logs: bool) -> Result<Vec<u8>,
         .arg("-u")
         .arg(&db.user)
         .arg(&db.database)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("MYSQL_PWD", &db.password)
         .output()
         .await
@@ -97,11 +99,45 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Refuse un dump qui contient des commandes du *client* mariadb : `\!` et
+/// `system` lancent un shell dans le conteneur, `source` et `\.` lisent un
+/// fichier local. Un dump produit par `mariadb-dump` n'en contient jamais en
+/// début de ligne.
+fn reject_client_commands(sql: &[u8]) -> Result<(), AppError> {
+    for line in sql.split(|b| *b == b'\n') {
+        let start = line
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(line.len());
+        let rest = &line[start..];
+        let lower: Vec<u8> = rest.iter().take(8).map(u8::to_ascii_lowercase).collect();
+        let is_word = |word: &[u8]| {
+            lower.starts_with(word) && rest.get(word.len()).is_none_or(|b| b.is_ascii_whitespace())
+        };
+        if rest.starts_with(b"\\!")
+            || rest.starts_with(b"\\.")
+            || is_word(b"system")
+            || is_word(b"source")
+        {
+            return Err(AppError::Validation(
+                "This backup contains mariadb client commands (\\!, system, source) and was refused.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Restore the database from an uploaded SQL dump.
 pub async fn import_dump(state: &AppState, sql: &[u8]) -> Result<(), AppError> {
     let db = parse_db_url(&state.cfg.database_url)
         .ok_or_else(|| AppError::Internal("could not parse DATABASE_URL".to_string()))?;
+    reject_client_commands(sql)?;
     let mut child = Command::new("mariadb")
+        // Le client ne reçoit que ce qu'il lui faut. Sans `env_clear`, il
+        // héritait de KEY_ENCRYPTION_KEY_B64, JWT_SECRET et DATABASE_URL —
+        // à portée d'une commande `\!` glissée dans le fichier restauré.
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
         .arg("-h")
         .arg(&db.host)
         .arg("-P")
@@ -272,17 +308,31 @@ async fn read_setting(pool: &sqlx::MySqlPool, key: &str) -> Option<String> {
         .map(|r| r.0)
 }
 
+/// Comme `read_setting`, mais une erreur de lecture reste une erreur. Pour les
+/// réglages de chiffrement : confondre « base injoignable » et « chiffrement non
+/// configuré » faisait partir la sauvegarde en clair.
+async fn read_setting_strict(
+    pool: &sqlx::MySqlPool,
+    key: &str,
+) -> Result<Option<String>, AppError> {
+    let row = sqlx::query_as::<_, (String,)>("SELECT value_text FROM settings WHERE key_name = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|r| r.0))
+}
+
 /// Returns the configured backup passphrase (decrypted with the KEK) when
 /// `backup_encryption_mode` is `passphrase`, else `None` (plain-SQL backups).
 pub async fn resolve_backup_passphrase(state: &AppState) -> Result<Option<String>, AppError> {
-    if read_setting(&state.pool, "backup_encryption_mode")
-        .await
+    if read_setting_strict(&state.pool, "backup_encryption_mode")
+        .await?
         .unwrap_or_default()
         != "passphrase"
     {
         return Ok(None);
     }
-    match read_setting(&state.pool, "backup_passphrase_enc").await {
+    match read_setting_strict(&state.pool, "backup_passphrase_enc").await? {
         Some(enc) if !enc.is_empty() => {
             let pass = crate::crypto::decrypt_secret(&state.cfg, &enc)?;
             Ok((!pass.is_empty()).then_some(pass))
@@ -300,13 +350,17 @@ pub enum ResolvedEnc {
 
 /// Resolves the active backup encryption mode (passphrase, envelope, or none).
 pub async fn resolve_enc_mode(state: &AppState) -> Result<ResolvedEnc, AppError> {
-    match read_setting(&state.pool, "backup_encryption_mode")
-        .await
+    match read_setting_strict(&state.pool, "backup_encryption_mode")
+        .await?
         .as_deref()
     {
         Some("passphrase") => match resolve_backup_passphrase(state).await? {
             Some(pass) => Ok(ResolvedEnc::Passphrase(pass)),
-            None => Ok(ResolvedEnc::None),
+            // Chiffrement demandé, phrase de passe absente : on refuse de
+            // produire une sauvegarde en clair à la place.
+            None => Err(AppError::Validation(
+                "passphrase encryption is enabled but no passphrase is set".to_string(),
+            )),
         },
         Some("envelope") => {
             let rows = sqlx::query_as::<_, (String, String)>(
@@ -417,4 +471,36 @@ pub fn start(state: AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reject_client_commands;
+
+    #[test]
+    fn a_plain_dump_is_accepted() {
+        let dump = b"-- MariaDB dump\nDROP TABLE IF EXISTS `users`;\nCREATE TABLE `users` (id INT);\nINSERT INTO `users` VALUES (1,'system'),(2,'source of truth');\n/*!40101 SET NAMES utf8mb4 */;\n";
+        assert!(reject_client_commands(dump).is_ok());
+        // Un nom qui commence comme une commande n'en est pas une.
+        assert!(reject_client_commands(b"systematic_table;\n").is_ok());
+    }
+
+    #[test]
+    fn client_commands_are_refused() {
+        for hostile in [
+            &b"\\! id > /tmp/x\n"[..],
+            &b"SELECT 1;\n  \\! sh -c id\n"[..],
+            &b"system id\n"[..],
+            &b"SYSTEM id\n"[..],
+            &b"\tsource /etc/passwd\n"[..],
+            &b"\\. /etc/passwd\n"[..],
+            &b"SELECT 1;\r\nsystem\r\n"[..],
+        ] {
+            assert!(
+                reject_client_commands(hostile).is_err(),
+                "accepted: {}",
+                String::from_utf8_lossy(hostile)
+            );
+        }
+    }
 }

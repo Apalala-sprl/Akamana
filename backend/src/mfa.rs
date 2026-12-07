@@ -118,16 +118,25 @@ pub fn totp_code_at(secret_b32: &str, unix_time: u64) -> AppResult<String> {
 /// Constant-time check of a user-supplied code against the current time step
 /// and one step either side. Returns false for anything malformed rather than
 /// erroring, so callers can treat it as a plain "wrong code".
+#[cfg(test)]
+pub fn verify_totp(secret_b32: &str, code: &str, unix_time: u64) -> bool {
+    verified_totp_step(secret_b32, code, unix_time).is_some()
+}
+
+/// Comme [`verify_totp`], mais rend le pas de temps (compteur RFC 6238) auquel
+/// le code correspond. L'appelant le mémorise et refuse tout code d'un pas
+/// inférieur ou égal : un code vu une fois — par-dessus l'épaule, ou relayé par
+/// une page d'hameçonnage — ne sert pas une seconde fois dans sa fenêtre.
 ///
 /// Every candidate step is evaluated even after a match, so the time taken
 /// doesn't leak which step matched.
-pub fn verify_totp(secret_b32: &str, code: &str, unix_time: u64) -> bool {
+pub fn verified_totp_step(secret_b32: &str, code: &str, unix_time: u64) -> Option<u64> {
     let cleaned: String = code.chars().filter(char::is_ascii_digit).collect();
     if cleaned.len() != TOTP_DIGITS as usize {
-        return false;
+        return None;
     }
 
-    let mut matched = false;
+    let mut matched: Option<u64> = None;
     for delta in -TOTP_SKEW_STEPS..=TOTP_SKEW_STEPS {
         let Some(shifted) = unix_time.checked_add_signed(delta * TOTP_STEP_SECONDS as i64) else {
             continue;
@@ -138,7 +147,7 @@ pub fn verify_totp(secret_b32: &str, code: &str, unix_time: u64) -> bool {
         // Both sides are exactly TOTP_DIGITS ASCII digits, so the lengths match
         // and `memcmp::eq` is safe to call.
         if openssl::memcmp::eq(candidate.as_bytes(), cleaned.as_bytes()) {
-            matched = true;
+            matched = Some(shifted / TOTP_STEP_SECONDS);
         }
     }
     matched
@@ -231,6 +240,16 @@ mod tests {
         assert!(!verify_totp(&secret, "287082", 1234567890));
         assert!(!verify_totp(&secret, "abc", 59));
         assert!(!verify_totp(&secret, "", 59));
+    }
+
+    #[test]
+    fn le_pas_rendu_est_celui_du_code_et_non_celui_de_l_horloge() {
+        let secret = base32_encode(b"12345678901234567890");
+        // "287082" est le code du pas 1 (secondes 30 à 59).
+        assert_eq!(verified_totp_step(&secret, "287082", 59), Some(1));
+        // Présenté un pas plus tard, il est encore accepté — au pas 1.
+        assert_eq!(verified_totp_step(&secret, "287082", 89), Some(1));
+        assert_eq!(verified_totp_step(&secret, "000000", 59), None);
     }
 
     #[test]

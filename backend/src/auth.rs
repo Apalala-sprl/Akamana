@@ -66,19 +66,82 @@ fn map_oidc_groups_to_role(groups: &[String], role_claim: Option<&str>) -> Strin
             }
         }
     }
+    // Le rôle le plus élevé gagne, mais seulement sur un nom de groupe reconnu
+    // en entier. L'ancienne règle (`contains("admin")`) donnait `full_admin` à
+    // tout groupe dont le nom contenait « admin » — donc à `tls_admin`,
+    // `ssh-admins` ou `sysadmin-readonly`.
+    let mut best: Option<&'static str> = None;
     for group in groups {
-        let lower = group.to_lowercase();
-        if lower.contains("admin") {
-            return "full_admin".to_string();
-        }
-        if lower.contains("tls") {
-            return "tls_admin".to_string();
-        }
-        if lower.contains("ssh") {
-            return "ssh_admin".to_string();
+        let Some(role) = role_for_group(group) else {
+            continue;
+        };
+        if role_rank(role) > best.map(role_rank).unwrap_or(0) {
+            best = Some(role);
         }
     }
-    "auditor".to_string()
+    best.unwrap_or("auditor").to_string()
+}
+
+/// Rôle Akamana désigné par un nom de groupe OIDC, ou `None`. Le nom est
+/// comparé en entier, après retrait d'un préfixe `akamana` et normalisation des
+/// séparateurs : `Akamana-TLS-Admins` et `tls_admin` désignent le même rôle.
+fn role_for_group(group: &str) -> Option<&'static str> {
+    let normalized: String = group
+        .trim()
+        .trim_start_matches('/')
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c == '-' || c == ' ' || c == '.' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = normalized
+        .strip_prefix("akamana_")
+        .unwrap_or(normalized.as_str());
+    match name {
+        "full_admin" | "full_admins" | "admin" | "admins" | "administrators" => Some("full_admin"),
+        "tls_admin" | "tls_admins" | "tls" => Some("tls_admin"),
+        "ssh_admin" | "ssh_admins" | "ssh" => Some("ssh_admin"),
+        "auditor" | "auditors" | "audit" => Some("auditor"),
+        _ => None,
+    }
+}
+
+fn role_rank(role: &str) -> u8 {
+    match role {
+        "full_admin" => 3,
+        "tls_admin" | "ssh_admin" => 2,
+        "auditor" => 1,
+        _ => 0,
+    }
+}
+
+/// The scopes a user of `role` is allowed to mint into a token. A token can
+/// never exceed its owner's own authority — at creation, and on every use.
+pub fn grantable_scopes_for_role(role: &str) -> Vec<&'static str> {
+    match role {
+        "full_admin" => vec![
+            "tls:issue",
+            "tls:read",
+            "ssh:issue",
+            "ssh:sign",
+            "ssh:read",
+            "ca:read",
+        ],
+        "tls_admin" => vec!["tls:issue", "tls:read", "ca:read"],
+        "ssh_admin" => vec!["ssh:issue", "ssh:sign", "ssh:read", "ca:read"],
+        "auditor" => vec!["tls:read", "ssh:read", "ca:read"],
+        _ => vec![],
+    }
+}
+
+/// True for a role an account may hold.
+pub fn is_valid_role(role: &str) -> bool {
+    VALID_AKAMANA_ROLES.contains(&role)
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +246,7 @@ pub fn create_mfa_token(cfg: &Config, username: &str, purpose: &str) -> AppResul
         sub: username.to_string(),
         role: purpose.to_string(),
         exp,
+        iat: Utc::now().timestamp().max(0) as usize,
         iss: "akamana".to_string(),
         aud: MFA_TOKEN_AUDIENCE.to_string(),
     };
@@ -286,6 +350,7 @@ pub fn create_local_token(cfg: &Config, username: &str, role: &str) -> AppResult
         sub: username.to_string(),
         role: role.to_string(),
         exp,
+        iat: Utc::now().timestamp().max(0) as usize,
         iss: "akamana".to_string(),
         aud: "akamana-api".to_string(),
     };
@@ -341,6 +406,11 @@ async fn fetch_jwks(url: &str) -> AppResult<Vec<Jwk>> {
     Ok(jwks.keys)
 }
 
+/// Délai minimal entre deux téléchargements du JWKS. Le `kid` vient de
+/// l'en-tête d'un jeton pas encore vérifié : sans ce plancher, n'importe qui
+/// fait télécharger le JWKS à chaque requête en inventant un `kid`.
+const JWKS_MIN_REFETCH: StdDuration = StdDuration::from_secs(60);
+
 async fn get_jwk_for_kid(cfg: &Config, kid: &str) -> AppResult<Jwk> {
     {
         let cache = JWKS_MANAGER.cache.read().await;
@@ -349,6 +419,11 @@ async fn get_jwk_for_kid(cfg: &Config, kid: &str) -> AppResult<Jwk> {
                 if let Some(key) = cached.keys.iter().find(|k| k.kid == kid && k.kty == "RSA") {
                     return Ok(key.clone());
                 }
+            }
+            // `kid` inconnu d'un JWKS tout frais : une rotation de clé se
+            // rattrape au prochain créneau, un `kid` inventé ne coûte rien.
+            if cached.fetched_at.elapsed() < JWKS_MIN_REFETCH {
+                return Err(AppError::Auth);
             }
         }
     }
@@ -426,6 +501,7 @@ async fn decode_oidc_token(cfg: &Config, token: &str) -> AppResult<AuthClaims> {
         sub,
         role,
         exp,
+        iat: raw_claims.get("iat").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
         iss,
         aud: "akamana-api".to_string(),
     })
@@ -453,12 +529,79 @@ pub async fn authenticate(
         return authenticate_api_token(state, token, source_ip, track_usage).await;
     }
     let claims = decode_token(&state.cfg, token).await?;
+
+    // Un JWT local n'est qu'une affirmation datée : le compte peut avoir été
+    // supprimé, rétrogradé, ou avoir changé de mot de passe depuis. On relit
+    // donc le compte à chaque requête — le rôle appliqué est celui de la base,
+    // et un jeton émis avant `sessions_valid_after` ne vaut plus rien.
+    // En mode OIDC les comptes vivent chez le fournisseur d'identité : le jeton
+    // (court, signé par lui) reste la source.
+    let role = match state.cfg.auth_mode {
+        AuthMode::Local => {
+            let row: Option<(String, Option<chrono::NaiveDateTime>)> =
+                sqlx::query_as("SELECT role, sessions_valid_after FROM users WHERE username = ?")
+                    .bind(&claims.sub)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            let Some((role, valid_after)) = row else {
+                return Err(AppError::Auth);
+            };
+            if !session_is_current(claims.iat, valid_after) {
+                return Err(AppError::Auth);
+            }
+            role
+        }
+        AuthMode::Oidc => claims.role,
+    };
+
     Ok(AuthenticatedUser {
         username: claims.sub,
-        role: claims.role,
+        role,
         is_token: false,
         scopes: Vec::new(),
     })
+}
+
+/// Un jeton de session vaut encore s'il a été émis à partir de
+/// `sessions_valid_after` (à la seconde près). Sans date de coupure, tout jeton
+/// non expiré vaut.
+pub fn session_is_current(iat: usize, valid_after: Option<chrono::NaiveDateTime>) -> bool {
+    match valid_after {
+        None => true,
+        Some(cutoff) => (iat as i64) >= cutoff.and_utc().timestamp(),
+    }
+}
+
+/// Coupe toutes les sessions ouvertes d'un compte : les jetons émis avant cet
+/// instant sont refusés. À appeler à chaque changement de mot de passe.
+pub async fn invalidate_sessions(pool: &MySqlPool, user_id: &str) -> AppResult<()> {
+    sqlx::query("UPDATE users SET sessions_valid_after = ? WHERE id = ?")
+        .bind(Utc::now().naive_utc())
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Row shape of the API-token lookup, in column order.
+type ApiTokenRow = (
+    String,                        // id
+    String,                        // owner_username
+    String,                        // scopes (space separated)
+    bool,                          // is_revoked
+    Option<chrono::NaiveDateTime>, // expires_at
+    Option<String>,                // owner's current role (None: owner deleted)
+);
+
+/// Garde, parmi les scopes enregistrés d'un jeton, ceux que le rôle actuel de
+/// son propriétaire permet encore d'accorder.
+fn cap_scopes_to_role(scopes: &str, owner_role: &str) -> Vec<String> {
+    let grantable = grantable_scopes_for_role(owner_role);
+    scopes
+        .split_whitespace()
+        .filter(|s| grantable.contains(s))
+        .map(|s| s.to_string())
+        .collect()
 }
 
 async fn authenticate_api_token(
@@ -468,20 +611,25 @@ async fn authenticate_api_token(
     track_usage: bool,
 ) -> AppResult<AuthenticatedUser> {
     let hash = crate::crypto::hash_api_token(token);
-    let row: Option<(String, String, String, bool, Option<chrono::NaiveDateTime>)> =
-        sqlx::query_as(
-            "SELECT id, owner_username, scopes, is_revoked, expires_at FROM api_tokens WHERE token_hash = ?",
-        )
-        .bind(&hash)
-        .fetch_optional(&state.pool)
-        .await?;
+    let row: Option<ApiTokenRow> = sqlx::query_as(
+        "SELECT t.id, t.owner_username, t.scopes, t.is_revoked, t.expires_at, u.role \
+         FROM api_tokens t LEFT JOIN users u ON u.username = t.owner_username \
+         WHERE t.token_hash = ?",
+    )
+    .bind(&hash)
+    .fetch_optional(&state.pool)
+    .await?;
 
-    let Some((id, owner_username, scopes, is_revoked, expires_at)) = row else {
+    let Some((id, owner_username, scopes, is_revoked, expires_at, owner_role)) = row else {
         return Err(AppError::Auth);
     };
     if is_revoked {
         return Err(AppError::Auth);
     }
+    // Un jeton ne survit pas à son propriétaire : compte supprimé, jeton mort.
+    let Some(owner_role) = owner_role else {
+        return Err(AppError::Auth);
+    };
     let now = Utc::now().naive_utc();
     if let Some(exp) = expires_at {
         if exp < now {
@@ -503,7 +651,9 @@ async fn authenticate_api_token(
         }
     }
 
-    let scopes: Vec<String> = scopes.split_whitespace().map(|s| s.to_string()).collect();
+    // Le plafond « pas plus que son propriétaire » vaut aussi après la
+    // création : un propriétaire rétrogradé emporte les scopes de ses jetons.
+    let scopes = cap_scopes_to_role(&scopes, &owner_role);
 
     Ok(AuthenticatedUser {
         username: owner_username,
@@ -521,6 +671,12 @@ impl FromRequestParts<crate::AppState> for AuthenticatedUser {
         parts: &mut Parts,
         state: &crate::AppState,
     ) -> Result<Self, Self::Rejection> {
+        // `auth_guard` a déjà authentifié la requête et déposé le résultat :
+        // on ne relit pas la base une seconde fois.
+        if let Some(user) = parts.extensions.get::<AuthenticatedUser>() {
+            return Ok(user.clone());
+        }
+
         let auth_value = parts
             .headers
             .get(axum::http::header::AUTHORIZATION)
@@ -529,5 +685,82 @@ impl FromRequestParts<crate::AppState> for AuthenticatedUser {
 
         let token = auth_value.strip_prefix("Bearer ").ok_or(AppError::Auth)?;
         authenticate(state, token, "", false).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn groups(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn un_groupe_tls_admin_ne_donne_pas_full_admin() {
+        assert_eq!(
+            map_oidc_groups_to_role(&groups(&["tls_admin"]), None),
+            "tls_admin"
+        );
+        assert_eq!(
+            map_oidc_groups_to_role(&groups(&["ssh-admins"]), None),
+            "ssh_admin"
+        );
+        assert_eq!(
+            map_oidc_groups_to_role(&groups(&["Akamana-TLS-Admins"]), None),
+            "tls_admin"
+        );
+    }
+
+    #[test]
+    fn un_groupe_qui_contient_admin_sans_etre_reconnu_reste_auditeur() {
+        assert_eq!(
+            map_oidc_groups_to_role(&groups(&["sysadmin-readonly", "wiki-admins"]), None),
+            "auditor"
+        );
+        assert_eq!(map_oidc_groups_to_role(&[], None), "auditor");
+    }
+
+    #[test]
+    fn le_role_le_plus_eleve_gagne_quel_que_soit_l_ordre() {
+        assert_eq!(
+            map_oidc_groups_to_role(&groups(&["auditors", "akamana-admins", "tls"]), None),
+            "full_admin"
+        );
+        assert_eq!(
+            map_oidc_groups_to_role(&groups(&["auditor", "ssh_admin"]), None),
+            "ssh_admin"
+        );
+    }
+
+    #[test]
+    fn un_jeton_emis_avant_la_coupure_est_refuse() {
+        let cutoff = chrono::DateTime::from_timestamp(1_800_000_000, 0).map(|d| d.naive_utc());
+        assert!(cutoff.is_some());
+        assert!(!session_is_current(1_799_999_999, cutoff));
+        assert!(session_is_current(1_800_000_000, cutoff));
+        assert!(session_is_current(1_800_000_001, cutoff));
+        // Jeton d'avant la mise à jour (pas d'`iat`) : valable tant qu'aucune
+        // coupure n'a été posée, refusé dès qu'il y en a une.
+        assert!(session_is_current(0, None));
+        assert!(!session_is_current(0, cutoff));
+    }
+
+    #[test]
+    fn les_scopes_d_un_jeton_sont_plafonnes_par_le_role_actuel() {
+        let stored = "tls:issue tls:read ssh:sign ca:read";
+        assert_eq!(
+            cap_scopes_to_role(stored, "full_admin"),
+            vec!["tls:issue", "tls:read", "ssh:sign", "ca:read"]
+        );
+        assert_eq!(
+            cap_scopes_to_role(stored, "tls_admin"),
+            vec!["tls:issue", "tls:read", "ca:read"]
+        );
+        assert_eq!(
+            cap_scopes_to_role(stored, "auditor"),
+            vec!["tls:read", "ca:read"]
+        );
+        assert!(cap_scopes_to_role(stored, "inconnu").is_empty());
     }
 }

@@ -673,3 +673,16 @@ window.i18n.ajouter({
   "Serial": "Série",
   "This certificate is already revoked.": "Ce certificat est déjà révoqué.",
 });
+window.i18n.ajouter({
+  /* ── Durcissement sécurité (spec 003) : messages du serveur ───── */
+  "The current password is not correct.": "Le mot de passe actuel n'est pas correct.",
+  "This is the last full_admin account: promote another account first.": "C'est le dernier compte full_admin : promouvez d'abord un autre compte.",
+  "This root CA is revoked: it can no longer issue certificates.": "Cette AC racine est révoquée : elle ne peut plus émettre de certificats.",
+  "Unknown certificate for this deployment target.": "Certificat inconnu pour cette cible de déploiement.",
+  "A CA certificate cannot be deployed to a host: its private key never leaves Akamana.": "Un certificat d'AC ne se déploie pas sur un hôte : sa clé privée ne quitte jamais Akamana.",
+  "This certificate is revoked and cannot be deployed.": "Ce certificat est révoqué et ne peut pas être déployé.",
+  "This credential is not attached to this machine. Ask a full_admin to attach it first.": "Cet identifiant n'est pas rattaché à cette machine. Demandez à un full_admin de le rattacher d'abord.",
+  "This machine has SSH credentials attached: only a full_admin can change its hostname or IP address.": "Des identifiants SSH sont rattachés à cette machine : seul un full_admin peut changer son nom d'hôte ou son adresse IP.",
+  "This backup contains mariadb client commands (\!, system, source) and was refused.": "Cette sauvegarde contient des commandes du client mariadb (\!, system, source) et a été refusée.",
+  "Unknown root CA.": "AC racine inconnue.",
+});

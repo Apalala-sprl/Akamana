@@ -38,7 +38,7 @@ use crate::{
     },
     passkey, AppState, ClientIp,
 };
-use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
 use axum::{
     extract::{Path, Query, State},
     routing::{get, patch, post},
@@ -415,7 +415,17 @@ pub async fn serve_crl(
         .strip_suffix(".crl")
         .and_then(|s| s.parse().ok())
         .ok_or(AppError::NotFound)?;
-    let der = crate::crypto::generate_crl_der(&state.pool, &state.cfg, root_id).await?;
+    // Point d'accès anonyme : le détail d'une erreur interne (pile OpenSSL,
+    // échec de déchiffrement de la clé de CA) reste dans le journal.
+    let der = crate::crypto::generate_crl_der(&state.pool, &state.cfg, root_id)
+        .await
+        .map_err(|e| match e {
+            AppError::NotFound => AppError::NotFound,
+            other => {
+                tracing::error!("crl_generation_failed: root_id={root_id} error={other}");
+                AppError::Internal("CRL unavailable".to_string())
+            }
+        })?;
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/pkix-crl")],
         der,
@@ -475,6 +485,32 @@ fn parse_pagination_from_map(params: &HashMap<String, String>) -> (i64, i64) {
         .unwrap_or(0)
         .max(0);
     (limit, offset)
+}
+
+/// Nom de fichier proposé au téléchargement, tiré d'un nom saisi (CN, nom de
+/// machine). Ne garde que lettres, chiffres, `.`, `-`, `_` et `*` → `wildcard` :
+/// un guillemet ou un point-virgule dans le nom ajoutait sinon des paramètres à
+/// l'en-tête `Content-Disposition` du téléchargement d'un autre opérateur.
+fn download_basename(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .replace('*', "wildcard")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "certificate".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn organization_filename_prefix(organization: &str) -> String {
@@ -605,6 +641,31 @@ fn now_unix() -> u64 {
     Utc::now().timestamp().max(0) as u64
 }
 
+/// Vérifie un code TOTP et le consomme : le pas de temps accepté est mémorisé,
+/// et la mise à jour conditionnelle refuse tout code d'un pas déjà utilisé (ou
+/// antérieur), y compris quand deux requêtes arrivent en même temps. Sans cela
+/// un code restait valable jusqu'à 90 secondes après avoir servi.
+async fn consume_totp_code(
+    state: &AppState,
+    user_id: &str,
+    secret: &str,
+    code: &str,
+) -> AppResult<bool> {
+    let Some(step) = mfa::verified_totp_step(secret, code, now_unix()) else {
+        return Ok(false);
+    };
+    let step = i64::try_from(step).unwrap_or(i64::MAX);
+    let result = sqlx::query(
+        "UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
+    )
+    .bind(step)
+    .bind(user_id)
+    .bind(step)
+    .execute(&state.pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub async fn login(
     State(state): State<AppState>,
     axum::Extension(client_ip): axum::Extension<ClientIp>,
@@ -714,7 +775,7 @@ async fn login_mfa(
 
     let secret = decrypt_secret(&state.cfg, &secret_enc)?;
     let mut method = "totp";
-    let mut accepted = mfa::verify_totp(&secret, &payload.code, now_unix());
+    let mut accepted = consume_totp_code(&state, &user.id, &secret, &payload.code).await?;
     if !accepted {
         accepted = consume_recovery_code(&state, &user.id, &payload.code).await?;
         if accepted {
@@ -850,7 +911,7 @@ async fn begin_totp_enrollment(state: &AppState, user: &LocalUser) -> AppResult<
     let secret = mfa::generate_totp_secret();
     let encrypted = encrypt_secret(&state.cfg, &secret)?;
     sqlx::query(
-        "UPDATE users SET totp_secret_enc = ?, totp_enabled = FALSE, totp_confirmed_at = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE users SET totp_secret_enc = ?, totp_enabled = FALSE, totp_confirmed_at = NULL, totp_last_step = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&encrypted)
     .bind(Utc::now().naive_utc())
@@ -882,7 +943,7 @@ async fn confirm_totp_enrollment(
         )
     })?;
     let secret = decrypt_secret(&state.cfg, &secret_enc)?;
-    if !mfa::verify_totp(&secret, code, now_unix()) {
+    if !consume_totp_code(state, &user.id, &secret, code).await? {
         return Err(AppError::Validation(
             "That code didn't match. Check your authenticator app's clock and try the current code."
                 .to_string(),
@@ -1100,7 +1161,9 @@ async fn take_webauthn_challenge<T: DeserializeOwned>(
     .fetch_optional(&state.pool)
     .await?;
 
-    sqlx::query("DELETE FROM webauthn_challenges WHERE id = ?")
+    // La suppression fait foi : de deux requêtes qui présentent le même défi,
+    // une seule supprime la ligne, et seule celle-là continue.
+    let deleted = sqlx::query("DELETE FROM webauthn_challenges WHERE id = ?")
         .bind(id)
         .execute(&state.pool)
         .await?;
@@ -1108,6 +1171,9 @@ async fn take_webauthn_challenge<T: DeserializeOwned>(
     let Some((state_json, expires_at)) = row else {
         return Err(AppError::Auth);
     };
+    if deleted.rows_affected() != 1 {
+        return Err(AppError::Auth);
+    }
     if expires_at < Utc::now().naive_utc() {
         return Err(AppError::Auth);
     }
@@ -1459,6 +1525,35 @@ fn reset_url(base: &str, token: &str) -> String {
     format!("{}/#reset={}", base.trim_end_matches('/'), token)
 }
 
+const RESET_REQUEST_MIN_INTERVAL_SECONDS: i64 = 120;
+const RESET_REQUEST_MAX_PER_IP: i64 = 10;
+
+async fn reset_request_throttled(
+    state: &AppState,
+    user_id: &str,
+    source_ip: &str,
+) -> AppResult<bool> {
+    let now = Utc::now();
+    let recent_for_user: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = ? AND created_by = 'self-service' AND created_at >= ?",
+    )
+    .bind(user_id)
+    .bind((now - chrono::Duration::seconds(RESET_REQUEST_MIN_INTERVAL_SECONDS)).naive_utc())
+    .fetch_one(&state.pool)
+    .await?;
+    if recent_for_user.0 > 0 {
+        return Ok(true);
+    }
+    let recent_for_ip: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM password_reset_tokens WHERE requested_ip = ? AND created_by = 'self-service' AND created_at >= ?",
+    )
+    .bind(source_ip)
+    .bind((now - chrono::Duration::minutes(15)).naive_utc())
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(recent_for_ip.0 >= RESET_REQUEST_MAX_PER_IP)
+}
+
 async fn password_reset_request(
     State(state): State<AppState>,
     axum::Extension(client_ip): axum::Extension<ClientIp>,
@@ -1477,9 +1572,21 @@ async fn password_reset_request(
     .fetch_optional(&state.pool)
     .await?;
 
+    // Deux plafonds, silencieux comme le reste : un lien par compte toutes les
+    // deux minutes, et dix demandes par adresse source et par quart d'heure.
+    // Sans eux, n'importe qui inondait la boîte d'un utilisateur — et chaque
+    // demande annulait le lien précédent, rendant la réinitialisation
+    // impossible à terminer.
+    let throttled = match &found {
+        Some((user_id, _, _)) => reset_request_throttled(&state, user_id, &client_ip.0)
+            .await
+            .unwrap_or(true),
+        None => false,
+    };
+
     // Everything below is best-effort and silent: the response must not depend
     // on whether the account exists or the mail went out.
-    if let Some((user_id, username, Some(email))) = found {
+    if let Some((user_id, username, Some(email))) = found.filter(|_| !throttled) {
         if !email.trim().is_empty() {
             match mint_reset_token(&state, &user_id, "self-service", &client_ip.0).await {
                 Ok((token, expires_at)) => {
@@ -1594,6 +1701,9 @@ async fn password_reset_confirm(
         .bind(&user_id)
         .execute(&state.pool)
         .await?;
+    // Qui réinitialise son mot de passe pense souvent s'être fait voler son
+    // compte : les sessions déjà ouvertes tombent avec l'ancien mot de passe.
+    crate::auth::invalidate_sessions(&state.pool, &user_id).await?;
     sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL")
         .bind(&user_id)
         .execute(&state.pool)
@@ -2192,17 +2302,7 @@ const ALL_SCOPES: &[&str] = &[
     "ca:read",
 ];
 
-/// The scopes a user of `role` is allowed to mint into a token. A token can
-/// never exceed its owner's own authority.
-fn grantable_scopes_for_role(role: &str) -> Vec<&'static str> {
-    match role {
-        "full_admin" => ALL_SCOPES.to_vec(),
-        "tls_admin" => vec!["tls:issue", "tls:read", "ca:read"],
-        "ssh_admin" => vec!["ssh:issue", "ssh:sign", "ssh:read", "ca:read"],
-        "auditor" => vec!["tls:read", "ssh:read", "ca:read"],
-        _ => vec![],
-    }
-}
+use crate::auth::grantable_scopes_for_role;
 
 /// Unified authorization for endpoints reachable by both humans and API tokens.
 /// Token callers are gated purely by `scope`; human callers by the pre-computed
@@ -2221,6 +2321,13 @@ fn authorize(auth: &AuthenticatedUser, scope: &str, role_ok: bool) -> AppResult<
     } else {
         Err(AppError::Forbidden)
     }
+}
+
+/// Qui peut se faire remettre une clé privée déjà stockée : un humain, d'un
+/// rôle de gestion du domaine concerné (`can_manage_tls` ou `can_manage_ssh`).
+/// Jamais un jeton d'API — la clé lui est remise une fois, à l'émission.
+fn may_export_private_key(auth: &AuthenticatedUser, can_manage: fn(&str) -> bool) -> bool {
+    !auth.is_token && can_manage(&auth.role)
 }
 
 /// Rejects API-token callers outright — for endpoints that only interactive
@@ -2598,7 +2705,10 @@ async fn import_ssh_certificate(
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
-    if !can_manage_machines(&auth_user.role) {
+    // Écrit dans l'inventaire SSH, clé privée comprise : rôle de gestion SSH,
+    // comme `import_ssh_key` (et non « tout gestionnaire de machines »).
+    require_human(&auth_user)?;
+    if !can_manage_ssh(&auth_user.role) {
         return Err(AppError::Forbidden);
     }
 
@@ -3013,6 +3123,21 @@ async fn scan_all_machine_monitor_ports(
     Ok(Json(json!({"status": "ok"})))
 }
 
+/// Refuse d'émettre sous une CA racine révoquée ou inconnue.
+async fn ensure_root_not_revoked(state: &AppState, root_id: i32) -> AppResult<()> {
+    let row: Option<(bool,)> = sqlx::query_as("SELECT is_revoked FROM root_ca WHERE id = ?")
+        .bind(root_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    match row {
+        Some((false,)) => Ok(()),
+        Some((true,)) => Err(AppError::Validation(
+            "This root CA is revoked: it can no longer issue certificates.".to_string(),
+        )),
+        None => Err(AppError::Validation("Unknown root CA.".to_string())),
+    }
+}
+
 pub(crate) async fn generate_tls_key(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -3027,7 +3152,20 @@ pub(crate) async fn generate_tls_key(
         .cert_level
         .clone()
         .unwrap_or_else(|| "leaf".to_string());
+    if !matches!(cert_level.as_str(), "leaf" | "intermediate") {
+        return Err(AppError::Validation(
+            "cert_level must be leaf or intermediate".to_string(),
+        ));
+    }
     let is_ca = cert_level == "intermediate";
+    // Une CA intermédiaire signe n'importe quel nom, hors d'Akamana, sans
+    // trace ni révocation possible : ce n'est pas ce qu'un jeton `tls:issue`
+    // (fait pour émettre des feuilles depuis une CI) doit pouvoir obtenir.
+    // Même exigence que `POST /certificates/intermediate` : un humain.
+    if is_ca {
+        require_human(&auth_user)?;
+    }
+    ensure_root_not_revoked(&state, root_id).await?;
     let tls_cipher = payload
         .cipher
         .clone()
@@ -3987,7 +4125,20 @@ async fn get_tls_cert(
     .fetch_one(&state.pool)
     .await?;
 
-    let private_key_pem = if row.5 {
+    // La fiche se lit avec un simple droit de lecture ; la clé privée, non.
+    // Mêmes conditions que `/export/private` : un humain d'un rôle de gestion
+    // TLS, et une ligne d'audit. Sans cela un auditeur ou un jeton `tls:read`
+    // relevait ici les clés que l'export lui refusait.
+    let private_key_pem = if row.5 && may_export_private_key(&auth_user, can_manage_tls) {
+        audit(
+            &state,
+            &auth_user.username,
+            "tls.export_private_key",
+            "tls_key",
+            &id,
+            json!({"common_name": row.1, "via": "detail"}),
+        )
+        .await?;
         decrypt_secret(&state.cfg, &row.3)?
     } else {
         "not published".to_string()
@@ -4045,11 +4196,27 @@ async fn get_ssh_cert(
     .fetch_one(&state.pool)
     .await?;
 
+    // Comme pour TLS : lire la fiche ne donne pas la clé privée.
+    let private_key = if row.4 && may_export_private_key(&auth_user, can_manage_ssh) {
+        audit(
+            &state,
+            &auth_user.username,
+            "ssh.export_private_key",
+            "ssh_key",
+            &id,
+            json!({"via": "detail"}),
+        )
+        .await?;
+        decrypt_secret(&state.cfg, &row.3)?
+    } else {
+        "not published".to_string()
+    };
+
     Ok(Json(json!({
         "id": row.0,
         "algorithm": row.1,
         "public_key": row.2,
-        "private_key": if row.4 { decrypt_secret(&state.cfg, &row.3)? } else { "not published".to_string() },
+        "private_key": private_key,
         "allow_private_key_export": row.4,
     })))
 }
@@ -4066,7 +4233,7 @@ async fn export_tls_public(
             .bind(&id)
             .fetch_one(&state.pool)
             .await?;
-    let filename = format!("{}-public.pem", row.0.replace(' ', "_"));
+    let filename = format!("{}-public.pem", download_basename(&row.0));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::CONTENT_TYPE,
@@ -4110,7 +4277,7 @@ async fn export_tls_private(
         json!({"common_name": row.0}),
     )
     .await?;
-    let filename = format!("{}-private.pem", row.0.replace(' ', "_"));
+    let filename = format!("{}-private.pem", download_basename(&row.0));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::CONTENT_TYPE,
@@ -4143,7 +4310,7 @@ async fn export_tls_cert(
     .fetch_one(&state.pool)
     .await?;
     let (cn, cert_pem, key_enc, allow_export) = row;
-    let base = cn.replace(' ', "_");
+    let base = download_basename(&cn);
 
     let (bytes, content_type, filename) =
         match params.get("format").map(|s| s.as_str()).unwrap_or("pem") {
@@ -4513,6 +4680,18 @@ async fn build_tls_deploy_guide(
         json!({"target": payload.target, "cert_path": cert_path, "key_path": key_path}),
     )
     .await?;
+    if private_key_pem.is_some() {
+        // Le guide contient la clé privée : c'est un export, tracé comme tel.
+        audit(
+            &state,
+            &auth_user.username,
+            "tls.export_private_key",
+            "tls_key",
+            &id,
+            json!({"via": "deploy_guide", "target": payload.target}),
+        )
+        .await?;
+    }
 
     let websocket_snippet = nginx_websocket_tls_snippet(
         &chain_path,
@@ -4569,7 +4748,7 @@ async fn export_ssh_public(
             .bind(&id)
             .fetch_one(&state.pool)
             .await?;
-    let filename = format!("{}-id.pub", row.0.replace(' ', "_"));
+    let filename = format!("{}-id.pub", download_basename(&row.0));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::CONTENT_TYPE,
@@ -4611,7 +4790,7 @@ async fn export_ssh_private(
         json!({"name": row.0}),
     )
     .await?;
-    let filename = format!("{}-id", row.0.replace(' ', "_"));
+    let filename = format!("{}-id", download_basename(&row.0));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::CONTENT_TYPE,
@@ -4749,6 +4928,7 @@ async fn create_user(
     if !matches!(auth_user.role.as_str(), "full_admin") {
         return Err(AppError::Forbidden);
     }
+    ensure_known_role(&payload.role)?;
 
     let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()
@@ -4783,6 +4963,33 @@ async fn create_user(
     Ok(Json(json!({"status": "created", "id": id})))
 }
 
+fn ensure_known_role(role: &str) -> AppResult<()> {
+    if crate::auth::is_valid_role(role) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(
+            "role must be one of full_admin, tls_admin, ssh_admin, auditor".to_string(),
+        ))
+    }
+}
+
+/// Refuse l'opération si `user_id` est le dernier `full_admin` : sans lui plus
+/// personne n'administre les comptes, et `bootstrap_admin` ne recrée pas un
+/// compte qui existe encore.
+async fn ensure_another_full_admin(state: &AppState, user_id: &str) -> AppResult<()> {
+    let others: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM users WHERE role = 'full_admin' AND id <> ?")
+            .bind(user_id)
+            .fetch_one(&state.pool)
+            .await?;
+    if others.0 == 0 {
+        return Err(AppError::Validation(
+            "This is the last full_admin account: promote another account first.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 async fn update_user_role(
     Path(id): Path<String>,
     State(state): State<AppState>,
@@ -4794,6 +5001,17 @@ async fn update_user_role(
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
     if !matches!(auth_user.role.as_str(), "full_admin") {
         return Err(AppError::Forbidden);
+    }
+
+    ensure_known_role(&payload.role)?;
+
+    let current: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let current_role = current.ok_or(AppError::NotFound)?.0;
+    if current_role == "full_admin" && payload.role != "full_admin" {
+        ensure_another_full_admin(&state, &id).await?;
     }
 
     sqlx::query("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
@@ -4834,12 +5052,16 @@ async fn reset_user_password(
         .hash_password(payload.new_password.as_bytes(), &salt)
         .map_err(|e| AppError::Internal(format!("unable to hash user password: {e}")))?
         .to_string();
-    sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
+    let updated = sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
         .bind(hash)
         .bind(Utc::now().naive_utc())
         .bind(&id)
         .execute(&state.pool)
         .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    crate::auth::invalidate_sessions(&state.pool, &id).await?;
 
     audit(
         &state,
@@ -4871,6 +5093,15 @@ async fn delete_user(
         ));
     }
 
+    // Les jetons d'API du compte partent avec lui. (L'authentification refuse
+    // déjà un jeton dont le propriétaire n'existe plus ; on ne laisse pas pour
+    // autant des jetons orphelins en base.)
+    let revoked = sqlx::query("DELETE FROM api_tokens WHERE owner_user_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+
     for table in [
         "user_profiles",
         "user_recovery_codes",
@@ -4892,7 +5123,7 @@ async fn delete_user(
         "user.delete",
         "user",
         &id,
-        json!({}),
+        json!({"api_tokens_deleted": revoked}),
     )
     .await?;
     Ok(Json(json!({"status":"deleted"})))
@@ -5042,24 +5273,33 @@ async fn get_me(
 async fn change_my_password(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
+    axum::Extension(client_ip): axum::Extension<ClientIp>,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    // Un jeton d'API agit au nom de son propriétaire : sans cette garde, un
+    // jeton volé, quel que soit son scope, servait à deviner le mot de passe
+    // du compte — sans limite d'essais — puis à le remplacer.
+    require_human(&auth_user)?;
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
 
-    let row: (String, String) =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
+    let ip = client_ip.0;
+    enforce_login_rate_limit(&state.pool, &auth_user.username, &ip).await?;
+
+    let row: (String, String, String) =
+        sqlx::query_as("SELECT id, password_hash, role FROM users WHERE username = ?")
             .bind(&auth_user.username)
             .fetch_one(&state.pool)
             .await?;
 
-    let parsed_hash = PasswordHash::new(&row.1).map_err(|_| AppError::Auth)?;
-    if Argon2::default()
-        .verify_password(payload.old_password.as_bytes(), &parsed_hash)
-        .is_err()
-    {
-        return Err(AppError::Auth);
+    if !verify_password(&row.1, &payload.old_password) {
+        record_login_attempt(&state.pool, &auth_user.username, &ip, false).await;
+        // 400 et non 401 : la session est bonne, c'est l'ancien mot de passe
+        // qui ne l'est pas — un 401 renverrait l'interface à l'écran de connexion.
+        return Err(AppError::Validation(
+            "The current password is not correct.".to_string(),
+        ));
     }
 
     let salt = SaltString::generate(&mut OsRng);
@@ -5085,7 +5325,21 @@ async fn change_my_password(
     )
     .await?;
 
-    Ok(Json(json!({"status": "updated"})))
+    // Les autres sessions tombent ; celle-ci reçoit un jeton neuf, émis après
+    // la coupure, pour ne pas déconnecter la personne qui vient de taper son
+    // mot de passe.
+    crate::auth::invalidate_sessions(&state.pool, &row.0).await?;
+    let (access_token, expires_in_seconds) =
+        create_local_token(&state.cfg, &auth_user.username, &row.2)?;
+
+    Ok(Json(json!({
+        "status": "updated",
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in_seconds": expires_in_seconds,
+        "username": auth_user.username,
+        "role": row.2,
+    })))
 }
 
 // ---------------------------------------------------------------------------
@@ -6826,7 +7080,13 @@ async fn create_host_credential(
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
-    if !can_manage_machines(&auth_user.role) {
+    // Attacher un identifiant à une machine, c'est décider à quel hôte Akamana
+    // présentera ce secret. Les identifiants sont créés par un full_admin ; les
+    // attacher l'est aussi. Sinon tout gestionnaire de machines déclarait un
+    // hôte à lui, y attachait n'importe quel identifiant et se faisait remettre
+    // le mot de passe SSH en clair à la première connexion.
+    require_human(&auth_user)?;
+    if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
     let protocol = payload
@@ -6927,6 +7187,72 @@ async fn list_host_applications(
     Ok(Json(json!({ "items": rows })))
 }
 
+/// Ce qu'une cible de déploiement a le droit de désigner.
+///
+/// Déployer, c'est envoyer une clé privée à un hôte en s'y authentifiant avec
+/// un identifiant stocké. Les deux choix sont donc contrôlés ici, là où la
+/// cible est décrite :
+/// - le certificat : il faut le rôle de gestion TLS, et ce doit être une
+///   feuille non révoquée — jamais la clé d'une CA intermédiaire ;
+/// - l'identifiant : il doit avoir été attaché à cette machine (par un
+///   full_admin, voir `create_host_credential`), sauf pour un full_admin.
+///
+/// `None` signifie « pas de changement sur ce champ » : rien n'est vérifié.
+async fn ensure_deploy_binding_allowed(
+    state: &AppState,
+    auth_user: &AuthenticatedUser,
+    machine_id: &str,
+    tls_key_id: Option<&str>,
+    credential_id: Option<&str>,
+) -> AppResult<()> {
+    if let Some(tls_key_id) = tls_key_id.filter(|v| !v.trim().is_empty()) {
+        if !can_manage_tls(&auth_user.role) {
+            return Err(AppError::Forbidden);
+        }
+        let cert: Option<(String, bool)> =
+            sqlx::query_as("SELECT cert_level, is_revoked FROM tls_keys WHERE id = ?")
+                .bind(tls_key_id)
+                .fetch_optional(&state.pool)
+                .await?;
+        match cert {
+            None => {
+                return Err(AppError::Validation(
+                    "Unknown certificate for this deployment target.".to_string(),
+                ))
+            }
+            Some((level, _)) if level == "intermediate" => {
+                return Err(AppError::Validation(
+                    "A CA certificate cannot be deployed to a host: its private key never leaves Akamana.".to_string(),
+                ))
+            }
+            Some((_, true)) => {
+                return Err(AppError::Validation(
+                    "This certificate is revoked and cannot be deployed.".to_string(),
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+
+    if let Some(credential_id) = credential_id.filter(|v| !v.trim().is_empty()) {
+        if auth_user.role != "full_admin" {
+            let attached: Option<(String,)> = sqlx::query_as(
+                "SELECT id FROM host_credentials WHERE machine_id = ? AND credential_id = ? LIMIT 1",
+            )
+            .bind(machine_id)
+            .bind(credential_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if attached.is_none() {
+                return Err(AppError::Validation(
+                    "This credential is not attached to this machine. Ask a full_admin to attach it first.".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn create_host_application(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -6938,6 +7264,14 @@ async fn create_host_application(
     if !can_manage_machines(&auth_user.role) {
         return Err(AppError::Forbidden);
     }
+    ensure_deploy_binding_allowed(
+        &state,
+        &auth_user,
+        &payload.machine_id,
+        payload.tls_key_id.as_deref(),
+        payload.credential_id.as_deref(),
+    )
+    .await?;
     let now = Utc::now().naive_utc();
     let id = Uuid::new_v4().to_string();
     sqlx::query(
@@ -7014,6 +7348,8 @@ async fn update_host_application(
         }
     }
 
+    let previous_tls_key_id = existing.tls_key_id.clone();
+    let previous_credential_id = existing.credential_id.clone();
     let tls_key_id = patch_field(payload.tls_key_id, existing.tls_key_id);
     let cert_path = patch_field(payload.cert_path, existing.cert_path);
     let key_path = patch_field(payload.key_path, existing.key_path);
@@ -7025,6 +7361,21 @@ async fn update_host_application(
     // laisse la valeur en place, `null` la remet en héritage de l'application.
     let use_sudo = payload.use_sudo.unwrap_or(existing.use_sudo);
     let auto_deploy = payload.auto_deploy.unwrap_or(existing.auto_deploy);
+
+    // Seuls les champs que cette requête change sont revérifiés : modifier un
+    // chemin ne doit pas exiger le rôle TLS sur une cible déjà en place.
+    ensure_deploy_binding_allowed(
+        &state,
+        &auth_user,
+        &existing.machine_id,
+        tls_key_id
+            .as_deref()
+            .filter(|_| tls_key_id != previous_tls_key_id),
+        credential_id
+            .as_deref()
+            .filter(|_| credential_id != previous_credential_id),
+    )
+    .await?;
 
     sqlx::query(
         "UPDATE host_applications SET tls_key_id = ?, cert_path = ?, key_path = ?, chain_path = ?, \
@@ -7148,6 +7499,29 @@ async fn update_machine(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
+    let address_changes = payload
+        .hostname
+        .as_ref()
+        .is_some_and(|h| *h != existing.hostname)
+        || payload
+            .ip_address
+            .as_ref()
+            .is_some_and(|ip| *ip != existing.ip_address);
+    if address_changes && auth_user.role != "full_admin" {
+        // Changer l'adresse d'une machine qui a des identifiants attachés,
+        // c'est rediriger ces identifiants (et les clés déployées) vers un
+        // autre hôte, dont la clé SSH sera épinglée comme si de rien n'était.
+        let has_credentials: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM host_credentials WHERE machine_id = ? LIMIT 1")
+                .bind(&id)
+                .fetch_optional(&state.pool)
+                .await?;
+        if has_credentials.is_some() {
+            return Err(AppError::Validation(
+                "This machine has SSH credentials attached: only a full_admin can change its hostname or IP address.".to_string(),
+            ));
+        }
+    }
     let hostname = payload.hostname.unwrap_or(existing.hostname);
     let ip_address = payload.ip_address.unwrap_or(existing.ip_address);
     let owner = payload.owner.unwrap_or(existing.owner);
@@ -7971,7 +8345,12 @@ async fn save_crl_remote_settings(
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
-    if !can_manage_tls(&auth_user.role) {
+    // Une destination distante, c'est un répertoire où le serveur écrit ou un
+    // hôte SSH qu'il contacte : même exigence que pour la destination des
+    // sauvegardes. Un tls_admin pouvait sinon pointer la publication sur
+    // /app/web (l'interface) ou sur le dossier des sauvegardes.
+    require_human(&auth_user)?;
+    if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
     save_remote_settings(&state, "crl", &auth_user.username, &payload).await?;
@@ -7991,10 +8370,20 @@ async fn test_crl_remote(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    if !can_manage_tls(&auth_user.role) {
+    require_human(&auth_user)?;
+    if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
     let result = crate::backup_remote::test_remote(&state, "crl").await?;
+    audit(
+        &state,
+        &auth_user.username,
+        "crl.remote.test",
+        "settings",
+        "crl_remote",
+        json!({}),
+    )
+    .await?;
     Ok(Json(json!({ "status": "ok", "detail": result })))
 }
 
@@ -8150,7 +8539,12 @@ async fn save_deploy_html_remote_settings(
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
-    if !can_manage_tls(&auth_user.role) {
+    // Une destination distante, c'est un répertoire où le serveur écrit ou un
+    // hôte SSH qu'il contacte : même exigence que pour la destination des
+    // sauvegardes. Un tls_admin pouvait sinon pointer la publication sur
+    // /app/web (l'interface) ou sur le dossier des sauvegardes.
+    require_human(&auth_user)?;
+    if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
     save_remote_settings(&state, "deploy_html", &auth_user.username, &payload).await?;
@@ -8170,10 +8564,20 @@ async fn test_deploy_html_remote(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    if !can_manage_tls(&auth_user.role) {
+    require_human(&auth_user)?;
+    if auth_user.role != "full_admin" {
         return Err(AppError::Forbidden);
     }
     let result = crate::backup_remote::test_remote(&state, "deploy_html").await?;
+    audit(
+        &state,
+        &auth_user.username,
+        "deploy_html.remote.test",
+        "settings",
+        "deploy_html_remote",
+        json!({}),
+    )
+    .await?;
     Ok(Json(json!({ "status": "ok", "detail": result })))
 }
 
@@ -8368,6 +8772,12 @@ async fn create_certbot_config(
     if !can_manage_tls(&auth_user.role) {
         return Err(AppError::Forbidden);
     }
+    // Refusé à la saisie plutôt qu'au premier renouvellement automatique.
+    crate::deploy::validate_certbot_inputs(
+        &payload.challenge,
+        payload.dns_plugin.as_deref(),
+        payload.extra_args.as_deref(),
+    )?;
     let now = Utc::now().naive_utc();
     let id = Uuid::new_v4().to_string();
     sqlx::query(
@@ -8649,7 +9059,7 @@ async fn issue_ssh_certificate(
     // Resolve the signing CA (explicit id or the active CA of this type).
     let ca: Option<SshCaRow> = if let Some(ca_id) = payload.ca_id.as_deref() {
         sqlx::query_as::<_, SshCaRow>(
-            "SELECT id, ca_type, private_key_enc, fingerprint_sha256 FROM ssh_cas WHERE id = ?",
+            "SELECT id, ca_type, private_key_enc, fingerprint_sha256 FROM ssh_cas WHERE id = ? AND is_active = TRUE",
         )
         .bind(ca_id)
         .fetch_optional(&state.pool)
@@ -8865,13 +9275,26 @@ async fn get_ssh_certificate(
     .ok_or(AppError::NotFound)?;
 
     let principals: Vec<String> = serde_json::from_str(&row.principals).unwrap_or_default();
-    let private_key = if row.allow_private_key_export {
-        match &row.private_key_enc {
-            Some(enc) => Some(decrypt_secret(&state.cfg, enc)?),
-            None => None,
+    // La clé privée d'un certificat SSH signé par la CA ne sort que pour un
+    // humain du rôle de gestion SSH, et l'acte est tracé. Un auditeur ou un
+    // jeton `ssh:read` lit le certificat, pas la clé.
+    let private_key = match &row.private_key_enc {
+        Some(enc)
+            if row.allow_private_key_export
+                && may_export_private_key(&auth_user, can_manage_ssh) =>
+        {
+            audit(
+                &state,
+                &auth_user.username,
+                "ssh_cert.export_private_key",
+                "ssh_certificate",
+                &id,
+                json!({"key_id": row.key_id, "via": "detail"}),
+            )
+            .await?;
+            Some(decrypt_secret(&state.cfg, enc)?)
         }
-    } else {
-        None
+        _ => None,
     };
 
     Ok(Json(json!({
@@ -8984,8 +9407,8 @@ async fn audit(
 #[cfg(test)]
 mod tests {
     use super::{
-        ensure_first_revocation, next_free_slug, normalize_domain, tls_detail_json, tree_leaf_json,
-        TlsDetail, ALREADY_REVOKED,
+        download_basename, ensure_first_revocation, next_free_slug, normalize_domain,
+        tls_detail_json, tree_leaf_json, TlsDetail, ALREADY_REVOKED,
     };
     use crate::errors::AppError;
     use std::collections::HashSet;
@@ -8993,6 +9416,22 @@ mod tests {
     // `unwrap`/`expect` are denied crate-wide, tests included: a panicking
     // helper in a test is still a panicking helper. Pattern matching says the
     // same thing without one.
+    #[test]
+    fn download_basename_keeps_only_safe_characters() {
+        assert_eq!(download_basename("ai.apalala.be"), "ai.apalala.be");
+        assert_eq!(download_basename("*.apalala.be"), "wildcard.apalala.be");
+        // Un guillemet ou un point-virgule ajouterait un parametre a l'en-tete.
+        let hostile = download_basename("a\"; filename=\"evil.sh");
+        assert!(!hostile.contains('"'));
+        assert!(!hostile.contains(';'));
+        assert!(!hostile.contains(' '));
+        assert!(!download_basename("a\r\nSet-Cookie: x=1").contains('\n'));
+        assert_eq!(download_basename("../../etc/passwd"), "etc_passwd");
+        assert_eq!(download_basename("  "), "certificate");
+        assert_eq!(download_basename("..."), "certificate");
+        assert!(download_basename(&"a".repeat(500)).len() <= 120);
+    }
+
     #[test]
     fn normalize_domain_accepts_a_bare_name() {
         assert!(matches!(

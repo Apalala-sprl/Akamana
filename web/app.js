@@ -6649,7 +6649,13 @@ function bindEvents() {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target).entries());
     const out = await api("/api/v1/users/me/password", { method: "POST", body: JSON.stringify(d) });
-    renderObjectAsTable(el("profile-output"), out);
+    // Changer de mot de passe ferme toutes les autres sessions ; le serveur en
+    // renvoie une neuve pour celle-ci. On la range, et on ne l'affiche pas.
+    if (out && out.access_token) {
+      applySession(out);
+    }
+    renderObjectAsTable(el("profile-output"), { status: out && out.status ? out.status : "updated" });
+    e.target.reset();
   });
 
   el("deploy-target").addEventListener("change", () => {

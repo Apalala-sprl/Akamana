@@ -7,6 +7,10 @@ pub struct AuthClaims {
     pub sub: String,
     pub role: String,
     pub exp: usize,
+    /// Instant d'émission. Absent des jetons émis avant son introduction, d'où
+    /// la valeur par défaut : ils passent pour émis à l'époque zéro.
+    #[serde(default)]
+    pub iat: usize,
     pub iss: String,
     pub aud: String,
 }

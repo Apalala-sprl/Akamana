@@ -22,9 +22,8 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
         .await?
         .or_else(|| std::env::var("SIEM_WEBHOOK_URL").ok())
         .unwrap_or_default();
-    if webhook_url.trim().is_empty() {
-        return Ok(());
-    }
+    // Pas de retour anticipé sans webhook : la détection écrit d'abord dans
+    // `security_events`, que le SIEM soit configuré, joignable ou non.
 
     let window_minutes = read_setting(&state.pool, "siem_bruteforce_window_minutes")
         .await?
@@ -69,16 +68,16 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
             "last_seen": last_seen,
             "timestamp": Utc::now(),
         });
-        send_to_siem(&webhook_url, payload.clone()).await?;
         insert_security_event(
             &state.pool,
             "bruteforce_login",
             "high",
             &source_ip,
             "",
-            payload,
+            payload.clone(),
         )
         .await?;
+        send_to_siem(&webhook_url, payload).await;
     }
 
     let auth_attack_hits = sqlx::query_as::<_, (String, i64, chrono::NaiveDateTime)>(
@@ -108,28 +107,44 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
             "last_seen": last_seen,
             "timestamp": Utc::now(),
         });
-        send_to_siem(&webhook_url, payload.clone()).await?;
         insert_security_event(
             &state.pool,
             "auth_attack",
             "medium",
             &source_ip,
             "",
-            payload,
+            payload.clone(),
         )
         .await?;
+        send_to_siem(&webhook_url, payload).await;
     }
 
     Ok(())
 }
 
-async fn send_to_siem(webhook_url: &str, payload: serde_json::Value) -> anyhow::Result<()> {
-    let _ = reqwest::Client::new()
-        .post(webhook_url)
-        .json(&payload)
-        .send()
-        .await?;
-    Ok(())
+/// Envoi au SIEM, au mieux : l'évènement est déjà enregistré localement, donc
+/// un webhook lent, en panne ou qui répond 500 ne fait perdre aucune détection
+/// ni ne bloque la boucle (délai de 10 s, redirections non suivies).
+async fn send_to_siem(webhook_url: &str, payload: serde_json::Value) {
+    if webhook_url.trim().is_empty() {
+        return;
+    }
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::warn!("siem_client_build_failed: {e}");
+            return;
+        }
+    };
+    match client.post(webhook_url).json(&payload).send().await {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => tracing::warn!("siem_webhook_rejected: status={}", resp.status()),
+        Err(e) => tracing::warn!("siem_webhook_failed: {e}"),
+    }
 }
 
 async fn recently_alerted(

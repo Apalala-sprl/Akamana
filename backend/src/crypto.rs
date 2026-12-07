@@ -175,6 +175,11 @@ pub fn decrypt_secret(cfg: &Config, payload: &str) -> Result<String, AppError> {
         .decode(body)
         .map_err(|_| AppError::Internal("invalid body payload".to_string()))?;
 
+    // `Nonce::from_slice` panique sur une longueur autre que 12 octets : une
+    // valeur chiffrée abîmée en base doit donner une erreur, pas un crash.
+    if nonce_vec.len() != 12 {
+        return Err(AppError::Internal("invalid nonce payload".to_string()));
+    }
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| AppError::Internal("invalid encryption key".to_string()))?;
     let plaintext = cipher

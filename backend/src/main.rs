@@ -218,14 +218,44 @@ async fn auth_guard(
         return Ok(response);
     }
 
-    let auth_value = req
+    let bearer = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .ok_or(AppError::Auth)?;
-    let token = auth_value.strip_prefix("Bearer ").ok_or(AppError::Auth)?;
-    let user = auth::authenticate(&state, token, &source_ip, true).await?;
-    actor = user.username;
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let authenticated = match bearer {
+        Some(token) => auth::authenticate(&state, &token, &source_ip, true).await,
+        None => Err(AppError::Auth),
+    };
+    let user = match authenticated {
+        Ok(user) => user,
+        Err(e) => {
+            // Un refus d'authentification laisse lui aussi une ligne : sans
+            // elle, un jeton volé puis révoqué, ou une série d'essais sur
+            // l'API, ne se voyait nulle part dans le journal d'accès.
+            let status = if matches!(e, AppError::Auth | AppError::AuthMessage(_)) {
+                401
+            } else {
+                500
+            };
+            log_access(
+                &state.pool,
+                &actor,
+                &source_ip,
+                &method,
+                &path,
+                status,
+                &request_id,
+            )
+            .await;
+            return Err(e);
+        }
+    };
+    actor = user.username.clone();
+    // Les handlers reprennent ce résultat (extracteur `AuthenticatedUser`)
+    // plutôt que de réauthentifier la requête.
+    req.extensions_mut().insert(user);
 
     let response = next.run(req).await;
     log_access(

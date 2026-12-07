@@ -274,6 +274,19 @@ pub fn decrypt_backup(container: &[u8], unlock: Unlock<'_>) -> Result<Vec<u8>, A
             let salt = STANDARD
                 .decode(&kdf.salt)
                 .map_err(|_| AppError::Validation("invalid backup salt".to_string()))?;
+            // Ces paramètres viennent de l'en-tête du fichier, pas encore
+            // authentifié : sans borne, `m` à 4 Gio fait tomber le processus.
+            if kdf.m > 1_048_576
+                || kdf.t > 16
+                || kdf.p > 16
+                || kdf.m == 0
+                || kdf.t == 0
+                || kdf.p == 0
+            {
+                return Err(AppError::Validation(
+                    "backup KDF parameters are out of range".to_string(),
+                ));
+            }
             derive_passphrase_key(pass, &salt, kdf.m, kdf.t, kdf.p)?
         }
         ("envelope", Unlock::PrivateKey { pem, passphrase }) => {
@@ -321,6 +334,10 @@ pub fn decrypt_backup(container: &[u8], unlock: Unlock<'_>) -> Result<Vec<u8>, A
     let nonce = STANDARD
         .decode(&header.nonce)
         .map_err(|_| AppError::Validation("invalid backup nonce".to_string()))?;
+    // `Nonce::from_slice` panique sur une longueur autre que 12 octets.
+    if nonce.len() != 12 {
+        return Err(AppError::Validation("invalid backup nonce".to_string()));
+    }
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| AppError::Internal("invalid backup key".to_string()))?;
     let compressed = cipher
