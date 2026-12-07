@@ -1713,6 +1713,64 @@ struct CreateEabKey {
     machine_id: String,
     name: Option<String>,
     allowed_names: Option<Vec<String>>,
+    /// Installer tout de suite sur la machine : Akamana y lance certbot par
+    /// SSH, avec l'identifiant rattaché à la machine.
+    install: Option<bool>,
+}
+
+/// Temps laissé à certbot pour s'enregistrer et obtenir le certificat.
+const INSTALL_TIMEOUT_SECS: u64 = 180;
+const INSTALL_OUTPUT_MAX: usize = 4000;
+
+/// La commande certbot qui enregistre le compte et obtient le certificat.
+/// Chaque valeur est citée pour le shell distant ; les noms sont déjà passés
+/// par `normalize_names`.
+fn certbot_command(directory_url: &str, key_id: &str, hmac_key: &str, names: &[String]) -> String {
+    use crate::deploy::shell_quote;
+    let mut cmd = format!(
+        "certbot certonly --non-interactive --standalone --server {} --eab-kid {} --eab-hmac-key {} --agree-tos --register-unsafely-without-email",
+        shell_quote(directory_url),
+        shell_quote(key_id),
+        shell_quote(hmac_key),
+    );
+    for name in names {
+        cmd.push_str(" -d ");
+        cmd.push_str(&shell_quote(name));
+    }
+    cmd
+}
+
+/// Lance certbot sur la machine et rend un compte rendu pour l'interface. Un
+/// échec (pas d'identifiant SSH, certbot absent, sudo refusé) ne défait pas la
+/// clé : elle reste utilisable à la main.
+async fn install_on_machine(
+    state: &AppState,
+    machine_id: &str,
+    directory_url: &str,
+    key_id: &str,
+    hmac_key: &str,
+    names: &[String],
+) -> Value {
+    let command = certbot_command(directory_url, key_id, hmac_key, names);
+    let outcome = crate::deploy::run_privileged_command(
+        state,
+        machine_id,
+        &command,
+        std::time::Duration::from_secs(INSTALL_TIMEOUT_SECS),
+    )
+    .await;
+    let (status, exit_code, output) = match outcome {
+        Ok((0, output)) => ("success", Some(0), output),
+        Ok((code, output)) => ("failed", Some(code), output),
+        Err(e) => ("failed", None, e.to_string()),
+    };
+    // La sortie retourne à l'écran et dans le journal : la clé n'y figure pas.
+    let output: String = output
+        .replace(hmac_key, "***")
+        .chars()
+        .take(INSTALL_OUTPUT_MAX)
+        .collect();
+    json!({ "status": status, "exit_code": exit_code, "output": output })
 }
 
 /// Crée une clé de liaison pour une machine. La clé HMAC n'est rendue qu'ici.
@@ -1781,12 +1839,41 @@ async fn create_eab_key(
     .await?;
 
     let base = base_url(&state, &headers).await;
+    let directory_url = format!("{base}/acme/directory");
+    let install = if payload.install == Some(true) {
+        let report = install_on_machine(
+            &state,
+            &payload.machine_id,
+            &directory_url,
+            &id,
+            &hmac_key,
+            &names,
+        )
+        .await;
+        audit(
+            &state,
+            &auth_user.username,
+            "acme.client_installed",
+            "acme_eab_key",
+            &id,
+            json!({
+                "machine_id": payload.machine_id,
+                "status": report["status"],
+                "exit_code": report["exit_code"],
+            }),
+        )
+        .await?;
+        Some(report)
+    } else {
+        None
+    };
     Ok(Json(json!({
         "id": id,
         "name": name,
         "hmac_key": hmac_key,
         "allowed_names": names,
-        "directory_url": format!("{base}/acme/directory"),
+        "directory_url": directory_url,
+        "install": install,
     })))
 }
 
@@ -2114,6 +2201,24 @@ mod tests {
             Err(e) => panic!("rsa: {e}"),
         };
         assert!(csr_key_profile(&weak).is_err());
+    }
+
+    #[test]
+    fn the_certbot_command_quotes_every_value() {
+        let cmd = certbot_command(
+            "https://akamana.example/acme/directory",
+            "kid-1",
+            "abc_DEF-123",
+            &names(&["web01.example.be", "*.apps.example.be"]),
+        );
+        assert!(cmd.starts_with("certbot certonly --non-interactive --standalone "));
+        assert!(cmd.contains("--server 'https://akamana.example/acme/directory'"));
+        assert!(cmd.contains("--eab-kid 'kid-1' --eab-hmac-key 'abc_DEF-123'"));
+        // Le joker reste entre quotes : le shell distant ne le développe pas.
+        assert!(cmd.ends_with("-d 'web01.example.be' -d '*.apps.example.be'"));
+        // Une adresse d'annuaire piégée ne sort pas de ses quotes.
+        let hostile = certbot_command("https://x/'; rm -rf / #", "k", "h", &names(&["a.be"]));
+        assert!(hostile.contains(r"--server 'https://x/'\''; rm -rf / #'"));
     }
 
     #[test]

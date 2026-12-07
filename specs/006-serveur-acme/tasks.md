@@ -10,6 +10,6 @@
 - [x] T8 `docs/acme.md`, renvoi dans `docs/api_reference.md`
 - [x] T9 Essai de bout en bout en local (MariaDB jetable + backend, client ACME d'épreuve en Python) : 38 contrôles réussis — émission, refus d'un nom non autorisé, rejeu, liaison volée, CSR élargie, révocation, clé révoquée, audit
 - [x] T9b Déployé sur Test : migration 031 appliquée, `/acme/directory` répond 404 « non activé »
-- [ ] T9c Essai sur Test avec certbot ou acme.sh : demande d'abord qu'un full_admin active ACME et crée une clé (non fait)
+- [x] T9c Essai sur Test avec certbot, par Emmanuel (2026-12-07) : certificat émis pour `pki.example.com`, expire le 2027-03-07 ; refus d'un nom non autorisé non essayé avec certbot
 - [ ] T9d Interface vérifiée en aperçu statique seulement (pas connectée à un backend)
 - [ ] T10 Validation par Emmanuel, puis promotion Valid / Prod (Emmanuel seul)

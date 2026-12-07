@@ -722,3 +722,13 @@ window.i18n.ajouter({
   "Unknown machine.": "Machine inconnue.",
   "allowed_names: each entry must be a DNS name (a leading *. is accepted) or an IP address": "allowed_names : chaque entrée doit être un nom DNS (un *. en tête est admis) ou une adresse IP",
 });
+window.i18n.ajouter({
+  /* ── Spec 007 : ACME, copie et installation sur la machine ── */
+  "Install on the machine now": "Installer sur la machine maintenant",
+  "Akamana connects over SSH with the credential attached to the machine and runs certbot there (with sudo). certbot must be installed, and port 80 must be free.": "Akamana se connecte en SSH avec l'identifiant rattaché à la machine et y lance certbot (avec sudo). certbot doit être installé et le port 80 libre.",
+  "Installing on the machine… this can take a minute.": "Installation sur la machine… cela peut prendre une minute.",
+  "Installed on the machine: certbot obtained the certificate and will renew it on its own.": "Installé sur la machine : certbot a obtenu le certificat et le renouvellera seul.",
+  "Installation on the machine failed. The key below still works: run the command by hand.": "L'installation sur la machine a échoué. La clé ci-dessous reste valable : lancez la commande à la main.",
+  "Copied": "Copié",
+  "no SSH credential linked to this host": "aucun identifiant SSH rattaché à cette machine",
+});

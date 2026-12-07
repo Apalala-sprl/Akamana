@@ -1825,3 +1825,6 @@ fieldset > * + .field { margin-top: 12px; }
 /* Clé ACME tout juste créée : les commandes défilent plutôt que d'élargir la page. */
 .acme-key-created pre { overflow-x: auto; white-space: pre; user-select: all; }
 .acme-key-created { border-color: var(--ok); }
+.acme-key-created .copy-cmd-btn { margin-top: 0; justify-self: start; }
+.acme-install-status { font-weight: 600; }
+.check-line { display: flex; align-items: center; gap: 8px; }

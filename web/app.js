@@ -4470,8 +4470,9 @@ async function loadAcmeKeys() {
 /** Commandes prêtes à coller pour la clé qui vient d'être créée. */
 function showAcmeKeyCommands(k) {
   const names = (k.allowed_names || []).map((n) => `-d '${n}'`).join(" ");
+  // sudo : certbot écrit dans /etc/letsencrypt et ouvre le port 80.
   el("acme-cmd-certbot").textContent =
-    `certbot certonly --standalone --server ${k.directory_url} \\\n` +
+    `sudo certbot certonly --standalone --server ${k.directory_url} \\\n` +
     `  --eab-kid ${k.id} \\\n  --eab-hmac-key ${k.hmac_key} \\\n` +
     `  --agree-tos --register-unsafely-without-email ${names}`;
   el("acme-cmd-acmesh").textContent =
@@ -4480,6 +4481,18 @@ function showAcmeKeyCommands(k) {
     `acme.sh --issue --standalone --server ${k.directory_url} ${names}`;
   el("acme-cmd-raw").textContent =
     `directory: ${k.directory_url}\nkey id:    ${k.id}\nhmac key:  ${k.hmac_key}`;
+  const report = el("acme-install-report");
+  report.hidden = !k.install;
+  if (k.install) {
+    const ok = k.install.status === "success";
+    const status = el("acme-install-status");
+    status.textContent = ok
+      ? "Installed on the machine: certbot obtained the certificate and will renew it on its own."
+      : "Installation on the machine failed. The key below still works: run the command by hand.";
+    status.classList.toggle("st-ok", ok);
+    status.classList.toggle("st-expired", !ok);
+    el("acme-install-output").textContent = k.install.output || "";
+  }
   el("acme-key-created").hidden = false;
 }
 
@@ -4514,10 +4527,19 @@ function bindAcmePanel() {
       .value.split(/[\n,]/)
       .map((n) => n.trim())
       .filter(Boolean);
+    const install = el("acme-key-install").checked;
+    const submit = e.target.querySelector("button[type='submit']");
+    // Avec l'installation, la réponse attend certbot : jusqu'à trois minutes.
+    if (install) out.textContent = "Installing on the machine… this can take a minute.";
+    submit.disabled = true;
     try {
       const created = await api("/api/v1/acme/eab-keys", {
         method: "POST",
-        body: JSON.stringify({ machine_id: el("acme-key-machine").value, allowed_names: names }),
+        body: JSON.stringify({
+          machine_id: el("acme-key-machine").value,
+          allowed_names: names,
+          install,
+        }),
       });
       el("acme-key-names").value = "";
       showAcmeKeyCommands(created);
@@ -4525,7 +4547,19 @@ function bindAcmePanel() {
       await loadAcmeKeys();
     } catch (err) {
       out.textContent = err.message;
+    } finally {
+      submit.disabled = false;
     }
+  });
+  document.querySelectorAll("[data-acme-copy]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ok = await copyTextToClipboard(el(btn.dataset.acmeCopy).textContent);
+      const label = btn.textContent;
+      btn.textContent = ok ? "Copied" : "Copy failed";
+      setTimeout(() => {
+        btn.textContent = label;
+      }, 1500);
+    });
   });
 }
 

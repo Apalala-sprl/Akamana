@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
     <link rel="icon" href="/favicon.ico" sizes="any">
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-    <link rel="stylesheet" href="/style.css?v=58">
+    <link rel="stylesheet" href="/style.css?v=59">
   </head>
   <body class="mode-standard">
 
@@ -897,6 +897,8 @@
                       <textarea id="acme-key-names" rows="3" placeholder="web01.example.com"></textarea>
                     </div>
                     <p class="hint">One name per line. Left empty, the machine's hostname is used. A wildcard such as *.example.com must be listed as such.</p>
+                    <label class="check-line"><input type="checkbox" id="acme-key-install"> <span>Install on the machine now</span></label>
+                    <p class="hint">Akamana connects over SSH with the credential attached to the machine and runs certbot there (with sudo). certbot must be installed, and port 80 must be free.</p>
                     <button type="submit" class="primary">Create ACME key</button>
                   </form>
                 </section>
@@ -904,14 +906,21 @@
                 <section id="acme-key-created" class="card acme-key-created" style="margin-top:16px" hidden>
                   <div class="card-bar">Key created</div>
                   <div class="card-body stack">
+                    <div id="acme-install-report" class="stack" hidden>
+                      <p id="acme-install-status" class="acme-install-status"></p>
+                      <pre id="acme-install-output" class="code-block"></pre>
+                    </div>
                     <p><strong>Copy these commands now: the key is shown only once.</strong></p>
                     <p class="hint">The server must trust the root CA that signs this Akamana's own HTTPS certificate.</p>
                     <span class="tile-label">certbot</span>
                     <pre id="acme-cmd-certbot" class="code-block"></pre>
+                    <button type="button" class="copy-cmd-btn" data-acme-copy="acme-cmd-certbot">Copy</button>
                     <span class="tile-label">acme.sh</span>
                     <pre id="acme-cmd-acmesh" class="code-block"></pre>
+                    <button type="button" class="copy-cmd-btn" data-acme-copy="acme-cmd-acmesh">Copy</button>
                     <span class="tile-label">Other clients (Caddy, Traefik)</span>
                     <pre id="acme-cmd-raw" class="code-block"></pre>
+                    <button type="button" class="copy-cmd-btn" data-acme-copy="acme-cmd-raw">Copy</button>
                   </div>
                 </section>
 
@@ -2268,7 +2277,7 @@
 
 
     <script src="/i18n.js?v=2"></script>
-    <script src="/i18n-fr.js?v=17"></script>
-    <script src="/app.js?v=65"></script>
+    <script src="/i18n-fr.js?v=18"></script>
+    <script src="/app.js?v=66"></script>
   </body>
 </html>

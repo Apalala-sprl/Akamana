@@ -51,7 +51,7 @@ The server must trust the root CA that signs Akamana's own HTTPS certificate.
 certbot:
 
 ```
-REQUESTS_CA_BUNDLE=/path/to/root.pem certbot certonly --standalone \
+sudo REQUESTS_CA_BUNDLE=/path/to/root.pem certbot certonly --standalone \
   --server https://<akamana host>/acme/directory \
   --eab-kid <key id> --eab-hmac-key <hmac key> \
   --agree-tos --register-unsafely-without-email -d web01.example.com
@@ -67,6 +67,15 @@ acme.sh --issue --standalone --server https://<akamana host>/acme/directory \
 ```
 
 Both install their own renewal timer; nothing else is needed.
+
+## Install from Akamana
+
+When a machine has an SSH credential attached, tick **Install on the machine now** while
+creating its key: Akamana connects over SSH and runs certbot there (`sudo -n`, standalone
+mode), then shows certbot's output. Through the API: `"install": true` in the
+`POST /api/v1/acme/eab-keys` body; the answer carries `install.status`, `install.exit_code`
+and `install.output`. A failed installation keeps the key: run the command by hand.
+While certbot runs, the HMAC key is visible in the process list of that machine.
 
 ## Protocol notes
 

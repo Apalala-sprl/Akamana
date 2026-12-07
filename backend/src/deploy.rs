@@ -863,8 +863,47 @@ fn parent_dir(path: &str) -> String {
     }
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Lance une commande d'administration sur une machine, avec l'identifiant SSH
+/// qui lui est rattaché, et rend son code de retour et sa sortie.
+///
+/// La commande passe entière par `sudo -n sh -c` (sauf connexion en root) :
+/// `-n` fait échouer tout de suite un sudoers qui demanderait un mot de passe.
+/// L'appelant construit la commande et répond de ce qu'elle contient : rien de
+/// saisi par un utilisateur ne doit y entrer sans contrôle ni citation.
+pub async fn run_privileged_command(
+    state: &AppState,
+    machine_id: &str,
+    command: &str,
+    timeout: std::time::Duration,
+) -> Result<(i32, String), AppError> {
+    let conn = resolve_host_ssh(state, machine_id).await?;
+    let command = if conn.username == "root" {
+        command.to_string()
+    } else {
+        format!("sudo -n sh -c {}", shell_quote(command))
+    };
+    let run = async {
+        let handle = connect(
+            &state.pool,
+            &conn.host,
+            conn.port,
+            &conn.username,
+            &conn.auth,
+        )
+        .await?;
+        exec_command(&handle, &command).await
+    };
+    match tokio::time::timeout(timeout, run).await {
+        Ok(result) => result,
+        Err(_) => Err(AppError::Remote(format!(
+            "the remote command did not finish within {} seconds",
+            timeout.as_secs()
+        ))),
+    }
 }
 
 // ---- Certbot (remote Let's Encrypt issuance / renewal) ----
