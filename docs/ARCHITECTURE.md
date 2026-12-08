@@ -168,8 +168,9 @@ Dual **Standard/Expert** mode persisted in `localStorage`.
   (Docker root / Podman root / Podman rootless).
 - **Image** (`Dockerfile`): rust:1.93 builder → debian:bookworm-slim with nginx,
   openssl, `default-mysql-client` (required by the backup subsystem).
-- **CI**: Gitea Actions `.gitea/workflows/sonarqube.yml` — Clippy → SonarQube scan →
-  auto-files Gitea issues for MEDIUM/HIGH/BLOCKER findings. *(There is no GitLab CI
+- **CI**: Gitea Actions `.gitea/workflows/build-deploy.yml` — `portes` job (rust-ci image:
+  clippy pedantic, cargo audit, cargo deny, forbid(unsafe_code), gitleaks, coverage ratchet)
+  → build and tests → Docker image → test deployment. *(There is no GitLab CI
   anymore; older docs referencing `.gitlab-ci.yml` are stale.)*
 - **Tests**: none in-tree (see gap register in `docs/REQUIREMENTS.md`).
 
@@ -182,6 +183,6 @@ Dual **Standard/Expert** mode persisted in `localStorage`.
 - The product is **Akamana** everywhere it is visible, but internal identifiers still
   carry the original `akamana` name: the `akamana-backend` binary, the `ezk_` API-token
   prefix, `akamana_*` env vars, the `akamana` DB user/schema, `/opt/akamana` deploy paths and
-  the repo/SonarQube project. These are load-bearing for existing deployments, so they
+  the repo name. These are load-bearing for existing deployments, so they
   were left alone deliberately.
 - Version strings disagree: health reports `0.3.1` while the OpenAPI spec says `0.4.0`.

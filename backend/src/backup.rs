@@ -1,5 +1,6 @@
 use crate::{errors::AppError, AppState};
 use chrono::Utc;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -17,16 +18,16 @@ fn parse_db_url(url: &str) -> Option<DbConn> {
     let rest = url
         .strip_prefix("mysql://")
         .or_else(|| url.strip_prefix("mariadb://"))?;
-    let (userinfo, hostpart) = rest.split_once('@')?;
+    let (userinfo, after_at) = rest.split_once('@')?;
     let (user, password) = match userinfo.split_once(':') {
         Some((u, p)) => (u.to_string(), p.to_string()),
         None => (userinfo.to_string(), String::new()),
     };
-    let (hostport, database) = hostpart.split_once('/')?;
-    let database = database
+    let (hostport, db_part) = after_at.split_once('/')?;
+    let database = db_part
         .split(['?', '/'])
         .next()
-        .unwrap_or(database)
+        .unwrap_or(db_part)
         .to_string();
     let (host, port) = match hostport.split_once(':') {
         Some((h, p)) => (h.to_string(), p.to_string()),
@@ -96,7 +97,10 @@ pub async fn export_dump(state: &AppState, ignore_logs: bool) -> Result<Vec<u8>,
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut acc, b| {
+        let _ = write!(acc, "{b:02x}");
+        acc
+    })
 }
 
 /// Refuse un dump qui contient des commandes du *client* mariadb : `\!` et
@@ -112,7 +116,7 @@ fn reject_client_commands(sql: &[u8]) -> Result<(), AppError> {
         let rest = &line[start..];
         let lower: Vec<u8> = rest.iter().take(8).map(u8::to_ascii_lowercase).collect();
         let is_word = |word: &[u8]| {
-            lower.starts_with(word) && rest.get(word.len()).is_none_or(|b| b.is_ascii_whitespace())
+            lower.starts_with(word) && rest.get(word.len()).is_none_or(u8::is_ascii_whitespace)
         };
         if rest.starts_with(b"\\!")
             || rest.starts_with(b"\\.")
@@ -181,7 +185,15 @@ pub struct BackupFile {
 }
 
 fn is_backup_file(name: &str) -> bool {
-    name.starts_with("akamana-") && (name.ends_with(".sql") || name.ends_with(".sql.ezbak"))
+    // Noms écrits par Akamana lui-même, toujours en minuscules : comparaison exacte voulue.
+    let path = std::path::Path::new(name);
+    name.starts_with("akamana-")
+        && (path.extension().is_some_and(|e| e == "sql")
+            || name.strip_suffix(".ezbak").is_some_and(|n| {
+                std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e == "sql")
+            }))
 }
 
 pub fn list_backups() -> Vec<BackupFile> {
@@ -193,9 +205,8 @@ pub fn list_backups() -> Vec<BackupFile> {
             if !is_backup_file(&name) {
                 continue;
             }
-            let meta = match e.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
+            let Ok(meta) = e.metadata() else {
+                continue;
             };
             let created = meta
                 .modified()
@@ -491,8 +502,7 @@ pub fn start(state: AppState) {
             }
             let skip_unchanged = read_setting(&state.pool, "backup_skip_unchanged")
                 .await
-                .map(|v| v == "true" || v == "1")
-                .unwrap_or(true);
+                .is_none_or(|v| v == "true" || v == "1");
             let retention = read_setting(&state.pool, "backup_retention")
                 .await
                 .and_then(|v| v.parse::<usize>().ok())

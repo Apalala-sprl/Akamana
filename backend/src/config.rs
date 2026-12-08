@@ -56,9 +56,7 @@ impl Config {
         // fournisseur. On refuse de démarrer plutôt que de l'accepter.
         if matches!(auth_mode, AuthMode::Oidc) {
             for key in ["OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JWKS_URL"] {
-                let set = std::env::var(key)
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false);
+                let set = std::env::var(key).is_ok_and(|v| !v.trim().is_empty());
                 if !set {
                     return Err(anyhow!("AUTH_MODE=oidc requires {key} to be set"));
                 }
@@ -148,9 +146,7 @@ impl Config {
             bootstrap_admin_password: bootstrap_password,
             allowed_origins,
             trusted_proxy_ips,
-            require_mfa: std::env::var("REQUIRE_MFA")
-                .map(|v| v == "true" || v == "1")
-                .unwrap_or(false),
+            require_mfa: std::env::var("REQUIRE_MFA").is_ok_and(|v| v == "true" || v == "1"),
             app_title: std::env::var("APP_TITLE")
                 .ok()
                 .map(|v| v.trim().to_string())
@@ -227,7 +223,10 @@ mod tests {
             bootstrap_admin_username: String::new(),
             bootstrap_admin_password: String::new(),
             allowed_origins: Vec::new(),
-            trusted_proxy_ips: proxies.iter().map(|p| p.to_string()).collect(),
+            trusted_proxy_ips: proxies
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             require_mfa: false,
             app_title: String::new(),
         }

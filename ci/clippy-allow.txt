@@ -1,0 +1,1 @@
+assert_is_empty  # tests : assert!(x.is_empty()) est la forme lisible ; la forme proposée assert_eq!(x, [] as [T; 0]) n'apporte rien

@@ -1,0 +1,20 @@
+# Faux positifs gitleaks vérifiés le 2026-12-08 (valeurs non affichées), décision d'Emmanuel.
+# Un vrai secret ne s'ignore jamais ici : il se révoque.
+#
+# curl -u "$VAR:" dans l'ancien workflow SonarQube (supprimé) : référence à un secret Gitea,
+# aucune valeur en clair.
+e6e71a761bb5a32c60c22af51406f1f80fe925f9:.gitea/workflows/sonarqube.yml:curl-auth-user:52
+e6e71a761bb5a32c60c22af51406f1f80fe925f9:.gitea/workflows/sonarqube.yml:curl-auth-user:57
+e6e71a761bb5a32c60c22af51406f1f80fe925f9:.gitea/workflows/sonarqube.yml:curl-auth-user:61
+# Exemples curl de la page d'aide de l'API : jeton fictif « ezk_YOURTOKEN ».
+cc8f61e0e1fb1f41849bb3da4a68c741497ddcf6:web/app.js:curl-auth-header:2343
+cc8f61e0e1fb1f41849bb3da4a68c741497ddcf6:web/app.js:curl-auth-header:2348
+cc8f61e0e1fb1f41849bb3da4a68c741497ddcf6:web/app.js:curl-auth-header:2353
+cc8f61e0e1fb1f41849bb3da4a68c741497ddcf6:web/app.js:curl-auth-header:2358
+# Table KNOWN_AAGUIDS des passkeys : identifiants publics de modèles d'authentificateurs (FIDO MDS).
+7656ce731faf43b00d02ac6549d0d39791b067f8:web/app.js:generic-api-key:1004
+7656ce731faf43b00d02ac6549d0d39791b067f8:web/app.js:generic-api-key:1005
+7656ce731faf43b00d02ac6549d0d39791b067f8:web/app.js:generic-api-key:1008
+# Clés OpenSSH jetables générées par ssh-keygen pour les tests de analyze_ssh_certificate ; ne protègent rien.
+5204879d930829cee861ee165e5f68808fc89221:backend/src/crypto.rs:private-key:1625
+5204879d930829cee861ee165e5f68808fc89221:backend/src/crypto.rs:private-key:1632

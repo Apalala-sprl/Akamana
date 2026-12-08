@@ -178,8 +178,7 @@ async fn auth_guard(
     let direct_ip = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0.ip().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
+        .map_or_else(|| "unknown".to_string(), |info| info.0.ip().to_string());
 
     let forwarded_for = req
         .headers()
@@ -213,7 +212,7 @@ async fn auth_guard(
             &source_ip,
             &method,
             &path,
-            response.status().as_u16() as i32,
+            i32::from(response.status().as_u16()),
             &request_id,
         )
         .await;
@@ -266,7 +265,7 @@ async fn auth_guard(
         &source_ip,
         &method,
         &path,
-        response.status().as_u16() as i32,
+        i32::from(response.status().as_u16()),
         &request_id,
     )
     .await;

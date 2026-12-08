@@ -13,7 +13,7 @@
 //! doivent présenter la même, sinon la connexion est refusée **avant** que le
 //! moindre identifiant ne parte. Un serveur réinstallé change de clé : il faut
 //! alors retirer l'épingle, ce que `DELETE /api/v1/ssh/host-keys/:id` permet
-//! (full_admin), exactement comme on édite `known_hosts`.
+//! (`full_admin`), exactement comme on édite `known_hosts`.
 //!
 //! La vérification se fait après l'échange de clés mais avant
 //! l'authentification : `check_server_key` se contente de noter ce qu'il a vu,
@@ -22,7 +22,7 @@
 
 use crate::errors::AppError;
 use chrono::Utc;
-use russh_keys::PublicKeyBase64;
+use russh::keys::PublicKeyBase64;
 use sqlx::MySqlPool;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -47,11 +47,23 @@ impl SeenHostKey {
     /// Appelé depuis `check_server_key`. Un verrou empoisonné ne doit pas faire
     /// paniquer la connexion : on laisse simplement la case vide, et la
     /// vérification échouera faute de clé vue.
-    pub fn record(&self, key: &russh_keys::key::PublicKey) {
+    pub fn record(&self, presented: &russh::keys::PublicKeyOrCertificate) {
+        // Un hôte qui présente un certificat est épinglé sur la clé que ce certificat porte.
+        let key = match presented {
+            russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            russh::keys::PublicKeyOrCertificate::Certificate(cert) => {
+                russh::keys::PublicKey::from(cert.public_key().clone())
+            }
+        };
+        // Même forme qu'avec russh-keys 0.45 : SHA-256 en base64 sans le préfixe « SHA256: ».
+        let empreinte = key.fingerprint(russh::keys::HashAlg::Sha256).to_string();
         let vu = HostKey {
-            key_type: key.name().to_string(),
+            key_type: key.algorithm().as_str().to_string(),
             public_key_b64: key.public_key_base64(),
-            fingerprint: key.fingerprint(),
+            fingerprint: empreinte
+                .strip_prefix("SHA256:")
+                .unwrap_or(&empreinte)
+                .to_string(),
         };
         if let Ok(mut slot) = self.0.lock() {
             *slot = Some(vu);

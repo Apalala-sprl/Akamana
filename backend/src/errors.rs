@@ -136,7 +136,7 @@ fn contrainte(err: &validator::ValidationError) -> String {
         return m.to_string();
     }
     // `value` est volontairement absent de ce lookup : c'est la donnée soumise.
-    let param = |clef: &str| err.params.get(clef).map(|v| v.to_string());
+    let param = |clef: &str| err.params.get(clef).map(std::string::ToString::to_string);
     match err.code.as_ref() {
         "length" => match (param("min"), param("max")) {
             (Some(min), Some(max)) => format!("length must be between {min} and {max}"),

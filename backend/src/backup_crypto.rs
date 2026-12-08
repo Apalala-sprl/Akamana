@@ -22,6 +22,7 @@ use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use openssl::rsa::{Padding, Rsa};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 
 const MAGIC: &[u8] = b"EZBAK1\n";
@@ -109,7 +110,10 @@ fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], AppError> {
 }
 
 fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut acc, b| {
+        let _ = write!(acc, "{b:02x}");
+        acc
+    })
 }
 
 /// Comparaison en temps constant d'une marque attendue et d'une marque lue.
@@ -155,6 +159,7 @@ pub struct Recipient {
 }
 
 /// How to encrypt a backup.
+#[derive(Clone, Copy)]
 pub enum EncMode<'a> {
     Passphrase(&'a str),
     Envelope(&'a [Recipient]),
@@ -176,11 +181,14 @@ fn load_rsa_public(pem: &str) -> Result<Rsa<openssl::pkey::Public>, AppError> {
         .map_err(|e| AppError::Validation(format!("invalid RSA public key: {e}")))
 }
 
-/// SHA-256 (hex) of the DER SubjectPublicKeyInfo — stable across public and
+/// SHA-256 (hex) of the DER `SubjectPublicKeyInfo` — stable across public and
 /// private PEM of the same key, so a recipient can be matched at restore time.
 fn rsa_fingerprint_from_der(der: &[u8]) -> String {
     let digest = openssl::sha::sha256(der);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    digest.iter().fold(String::new(), |mut acc, b| {
+        let _ = write!(acc, "{b:02x}");
+        acc
+    })
 }
 
 /// Validates a recipient public key and returns `(fingerprint, normalized_spki_pem, "rsa")`.
@@ -492,9 +500,8 @@ mod tests {
         let container = sealed(b"SELECT 1;\n", &KEY);
         let text = String::from_utf8_lossy(&container).to_string();
         // Retire le champ `mac` de l'en-tête, comme un fichier d'avant les marques.
-        let start = match text.find(",\"mac\":\"") {
-            Some(i) => i,
-            None => panic!("no mac in header"),
+        let Some(start) = text.find(",\"mac\":\"") else {
+            panic!("no mac in header")
         };
         let end = start + ",\"mac\":\"".len() + 64 + 1;
         let mut stripped = container[..start].to_vec();
@@ -528,9 +535,8 @@ mod tests {
         let container = sealed(b"SELECT 1;\n", &KEY);
         let text = String::from_utf8_lossy(&container).to_string();
         let needle = format!("\"m\":{ARGON_M_COST}");
-        let pos = match text.find(&needle) {
-            Some(i) => i,
-            None => panic!("no m cost in header"),
+        let Some(pos) = text.find(&needle) else {
+            panic!("no m cost in header")
         };
         let mut forged = container[..pos].to_vec();
         forged.extend_from_slice(b"\"m\":4194304");

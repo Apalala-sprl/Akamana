@@ -3,6 +3,7 @@ use chrono::Utc;
 use russh::client;
 use russh::ChannelMsg;
 use serde_json::json;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -125,6 +126,10 @@ pub async fn run_deployment(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn run_deployment_inner(
     state: &AppState,
     host_application_id: &str,
@@ -199,10 +204,7 @@ async fn run_deployment_inner(
         let quoted = shell_quote(staging_dir);
         let (code, out) = exec_command(
             &handle,
-            &format!(
-                "mkdir -p {0} && chmod 700 {0} && test -w {0} && echo OK",
-                quoted
-            ),
+            &format!("mkdir -p {quoted} && chmod 700 {quoted} && test -w {quoted} && echo OK"),
         )
         .await?;
         if code != 0 || !out.contains("OK") {
@@ -427,6 +429,10 @@ fn privileged_command(escalation: &Escalation, command: &str) -> String {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn resolve_target(
     state: &AppState,
     host_application_id: &str,
@@ -554,7 +560,7 @@ async fn resolve_target(
     } else {
         row.ip_address.clone()
     };
-    let port = row.ssh_port.unwrap_or(22).clamp(1, 65535) as u16;
+    let port = u16::try_from(row.ssh_port.unwrap_or(22).clamp(1, 65535)).unwrap_or(22);
 
     Ok(ResolvedTarget {
         cert_path,
@@ -614,13 +620,16 @@ struct ClientHandler {
     seen: crate::ssh_hostkey::SeenHostKey,
 }
 
-#[async_trait::async_trait]
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "signature imposée par le trait russh::client::Handler (fn async)"
+    )]
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh_keys::key::PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         self.seen.record(server_public_key);
         Ok(true)
@@ -649,17 +658,27 @@ async fn connect(
             private_key_pem,
             passphrase,
         } => {
-            let key = russh_keys::decode_secret_key(private_key_pem, passphrase.as_deref())
+            let key = russh::keys::decode_secret_key(private_key_pem, passphrase.as_deref())
                 .map_err(|e| AppError::Remote(format!("invalid SSH private key: {e}")))?;
-            handle
-                .authenticate_publickey(username, Arc::new(key))
+            let hash = handle
+                .best_supported_rsa_hash()
                 .await
                 .map_err(|e| AppError::Remote(format!("SSH key auth error: {e}")))?
+                .flatten();
+            handle
+                .authenticate_publickey(
+                    username,
+                    russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                )
+                .await
+                .map_err(|e| AppError::Remote(format!("SSH key auth error: {e}")))?
+                .success()
         }
         SshAuth::Password(pw) => handle
             .authenticate_password(username, pw)
             .await
-            .map_err(|e| AppError::Remote(format!("SSH password auth error: {e}")))?,
+            .map_err(|e| AppError::Remote(format!("SSH password auth error: {e}")))?
+            .success(),
     };
 
     if !authenticated {
@@ -747,7 +766,7 @@ async fn resolve_host_ssh(state: &AppState, machine_id: &str) -> Result<HostSsh,
     };
     Ok(HostSsh {
         host,
-        port: port.unwrap_or(22).clamp(1, 65535) as u16,
+        port: u16::try_from(port.unwrap_or(22).clamp(1, 65535)).unwrap_or(22),
         username,
         auth,
     })
@@ -771,9 +790,11 @@ async fn exec_command(
         match msg {
             ChannelMsg::Data { ref data } => output.push_str(&String::from_utf8_lossy(data)),
             ChannelMsg::ExtendedData { ref data, .. } => {
-                output.push_str(&String::from_utf8_lossy(data))
+                output.push_str(&String::from_utf8_lossy(data));
             }
-            ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
+            ChannelMsg::ExitStatus { exit_status } => {
+                code = i32::try_from(exit_status).unwrap_or(i32::MAX);
+            }
             // Ne pas sortir sur Eof. Le serveur envoie « eof » et
             // « exit-status » sans ordre garanti, et OpenSSH envoie souvent eof
             // en premier : sortir là laissait le code de retour à -1 alors que
@@ -832,9 +853,11 @@ async fn write_remote_file(
     while let Some(msg) = channel.wait().await {
         match msg {
             ChannelMsg::ExtendedData { ref data, .. } => {
-                stderr.push_str(&String::from_utf8_lossy(data))
+                stderr.push_str(&String::from_utf8_lossy(data));
             }
-            ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
+            ChannelMsg::ExitStatus { exit_status } => {
+                code = i32::try_from(exit_status).unwrap_or(i32::MAX);
+            }
             ChannelMsg::Close => break,
             _ => {}
         }
@@ -1009,6 +1032,10 @@ pub async fn run_certbot(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn run_certbot_inner(
     state: &AppState,
     certbot_config_id: &str,
@@ -1058,7 +1085,7 @@ async fn run_certbot_inner(
             let path = cfg.webroot_path.clone().ok_or_else(|| {
                 AppError::Validation("webroot challenge needs a webroot path".to_string())
             })?;
-            cmd.push_str(&format!(" --webroot -w {}", shell_quote(&path)));
+            let _ = write!(cmd, " --webroot -w {}", shell_quote(&path));
         }
         "standalone" => cmd.push_str(" --standalone"),
         "nginx" => cmd.push_str(" --nginx"),
@@ -1068,7 +1095,7 @@ async fn run_certbot_inner(
                 AppError::Validation("dns challenge needs a dns plugin".to_string())
             })?;
             validate_certbot_plugin(&plugin)?;
-            cmd.push_str(&format!(" --dns-{}", plugin));
+            let _ = write!(cmd, " --dns-{plugin}");
         }
         other => {
             return Err(AppError::Validation(format!(
@@ -1077,14 +1104,16 @@ async fn run_certbot_inner(
         }
     }
     match cfg.email.as_deref() {
-        Some(e) if !e.trim().is_empty() => cmd.push_str(&format!(" --email {}", shell_quote(e))),
+        Some(e) if !e.trim().is_empty() => {
+            let _ = write!(cmd, " --email {}", shell_quote(e));
+        }
         _ => cmd.push_str(" --register-unsafely-without-email"),
     }
     if cfg.staging {
         cmd.push_str(" --staging");
     }
     for d in &domains {
-        cmd.push_str(&format!(" -d {}", shell_quote(d)));
+        let _ = write!(cmd, " -d {}", shell_quote(d));
     }
     // Chaque argument supplémentaire est vérifié puis cité : la ligne part
     // dans un shell distant, et ce champ y était recopié tel quel.
@@ -1159,7 +1188,7 @@ async fn run_certbot_inner(
                 "ok",
                 &format!("Certificate valid until {dt} UTC"),
             )
-            .await?
+            .await?;
         }
         None => {
             journal(
@@ -1169,7 +1198,7 @@ async fn run_certbot_inner(
                 "warn",
                 "Could not read certificate expiry",
             )
-            .await?
+            .await?;
         }
     }
 
@@ -1306,9 +1335,8 @@ async fn update_host_app_status(
 }
 
 async fn send_failure_alert(state: &AppState, host_application_id: &str, error: &str) {
-    let email_to = match resolve_alert_email(state, host_application_id).await {
-        Ok(Some(addr)) => addr,
-        _ => return,
+    let Ok(Some(email_to)) = resolve_alert_email(state, host_application_id).await else {
+        return;
     };
     let payload = json!({
         "type": "deployment_failure",
@@ -1501,7 +1529,7 @@ mod tests {
         };
         assert_eq!(
             privileged_command(&escalation, "echo 'ok'"),
-            r#"sudo -n sh -c 'echo '\''ok'\'''"#
+            r"sudo -n sh -c 'echo '\''ok'\'''"
         );
     }
 }

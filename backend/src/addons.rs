@@ -63,7 +63,7 @@ pub fn load_addons(dir: &str) -> Vec<AddonDefinition> {
         let parsed = if ext == "json" {
             serde_json::from_str::<AddonDefinition>(&text).ok()
         } else {
-            serde_yaml::from_str::<AddonDefinition>(&text).ok()
+            serde_norway::from_str::<AddonDefinition>(&text).ok()
         };
 
         if let Some(a) = parsed {

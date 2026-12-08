@@ -61,7 +61,7 @@ pub async fn send_email(
     let mut builder = Message::builder().from(smtp_from.parse()?);
     for recipient in recipient_csv
         .split(',')
-        .map(|v| v.trim())
+        .map(str::trim)
         .filter(|v| !v.is_empty())
     {
         builder = builder.to(recipient.parse()?);

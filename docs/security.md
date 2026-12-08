@@ -28,7 +28,7 @@
 - A03 Injection: SQLx prepared statements only; shell-quoted paths in SSH deploys.
 - A04 Insecure Design: documented threat assumptions and least privilege.
 - A05 Security Misconfiguration: `.env` template with required hardening flags.
-- A06 Vulnerable Components: `cargo audit` + SonarQube scan in Gitea Actions CI.
+- A06 Vulnerable Components: `cargo audit` + `cargo deny` (blocking, `portes` job of the Gitea Actions CI).
 - A07 Identification/Auth Failures: token authentication, optional OIDC, TOTP
   second factor, WebAuthn passkeys, and login lockout (see "Sign-in hardening").
 - A08 Integrity Failures: signed certificates and immutable audit entries.

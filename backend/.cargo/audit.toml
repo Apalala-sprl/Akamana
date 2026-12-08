@@ -1,0 +1,17 @@
+# cargo-audit — mêmes avis acceptés que [advisories].ignore de deny.toml (raison et revue
+# 2027-03-07 écrites là-bas). Tout autre avis bloque.
+[advisories]
+ignore = [
+    "RUSTSEC-2023-0071", # rsa (Marvin) — aucune version corrigée ; voir deny.toml
+    "RUSTSEC-2026-0543", # chrono non maintenu — migration vers jiff = refonte à part ; voir deny.toml
+    # libsqlite3-sys : présent dans Cargo.lock seulement (dépendance optionnelle de sqlx 0.8,
+    # référencée par une fonctionnalité faible) ; jamais compilé ni lié — `cargo tree -i
+    # libsqlite3-sys` est vide et cargo deny, qui suit le graphe réel, ne le voit pas.
+    # sqlx 0.9 le garde aussi (0.30, toujours < 0.39). Revue 2027-03-07.
+    "RUSTSEC-2026-0459",
+]
+informational_warnings = ["unmaintained", "unsound", "notice"]
+
+[output]
+deny = ["warnings"]
+quiet = false

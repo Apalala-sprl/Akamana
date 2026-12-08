@@ -40,9 +40,8 @@ impl Default for JwksManager {
     }
 }
 
-lazy_static::lazy_static! {
-    pub static ref JWKS_MANAGER: JwksManager = JwksManager::new();
-}
+pub static JWKS_MANAGER: std::sync::LazyLock<JwksManager> =
+    std::sync::LazyLock::new(JwksManager::new);
 
 const VALID_AKAMANA_ROLES: [&str; 4] = ["full_admin", "ssh_admin", "tls_admin", "auditor"];
 
@@ -75,7 +74,7 @@ fn map_oidc_groups_to_role(groups: &[String], role_claim: Option<&str>) -> Strin
         let Some(role) = role_for_group(group) else {
             continue;
         };
-        if role_rank(role) > best.map(role_rank).unwrap_or(0) {
+        if role_rank(role) > best.map_or(0, role_rank) {
             best = Some(role);
         }
     }
@@ -241,12 +240,13 @@ pub const MFA_TOKEN_MINUTES: i64 = 10;
 /// claim, which keeps the token useless for anything but its own step.
 pub fn create_mfa_token(cfg: &Config, username: &str, purpose: &str) -> AppResult<(String, i64)> {
     let expires_in = MFA_TOKEN_MINUTES * 60;
-    let exp = (Utc::now() + Duration::seconds(expires_in)).timestamp() as usize;
+    let exp =
+        usize::try_from((Utc::now() + Duration::seconds(expires_in)).timestamp()).unwrap_or(0);
     let claims = AuthClaims {
         sub: username.to_string(),
         role: purpose.to_string(),
         exp,
-        iat: Utc::now().timestamp().max(0) as usize,
+        iat: usize::try_from(Utc::now().timestamp()).unwrap_or(0),
         iss: "akamana".to_string(),
         aud: MFA_TOKEN_AUDIENCE.to_string(),
     };
@@ -345,12 +345,13 @@ pub async fn clear_login_failures(pool: &MySqlPool, username: &str) {
 
 pub fn create_local_token(cfg: &Config, username: &str, role: &str) -> AppResult<(String, i64)> {
     let expires_in = cfg.jwt_exp_minutes * 60;
-    let exp = (Utc::now() + Duration::seconds(expires_in)).timestamp() as usize;
+    let exp =
+        usize::try_from((Utc::now() + Duration::seconds(expires_in)).timestamp()).unwrap_or(0);
     let claims = AuthClaims {
         sub: username.to_string(),
         role: role.to_string(),
         exp,
-        iat: Utc::now().timestamp().max(0) as usize,
+        iat: usize::try_from(Utc::now().timestamp()).unwrap_or(0),
         iss: "akamana".to_string(),
         aud: "akamana-api".to_string(),
     };
@@ -489,7 +490,11 @@ async fn decode_oidc_token(cfg: &Config, token: &str) -> AppResult<AuthClaims> {
             "auditor".to_string()
         };
 
-    let exp = raw_claims.get("exp").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let exp = raw_claims
+        .get("exp")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0);
 
     let iss = raw_claims
         .get("iss")
@@ -501,7 +506,11 @@ async fn decode_oidc_token(cfg: &Config, token: &str) -> AppResult<AuthClaims> {
         sub,
         role,
         exp,
-        iat: raw_claims.get("iat").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+        iat: raw_claims
+            .get("iat")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0),
         iss,
         aud: "akamana-api".to_string(),
     })
@@ -568,7 +577,7 @@ pub async fn authenticate(
 pub fn session_is_current(iat: usize, valid_after: Option<chrono::NaiveDateTime>) -> bool {
     match valid_after {
         None => true,
-        Some(cutoff) => (iat as i64) >= cutoff.and_utc().timestamp(),
+        Some(cutoff) => i64::try_from(iat).unwrap_or(i64::MAX) >= cutoff.and_utc().timestamp(),
     }
 }
 
@@ -600,7 +609,7 @@ fn cap_scopes_to_role(scopes: &str, owner_role: &str) -> Vec<String> {
     scopes
         .split_whitespace()
         .filter(|s| grantable.contains(s))
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .collect()
 }
 
@@ -693,7 +702,7 @@ mod tests {
     use super::*;
 
     fn groups(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+        names.iter().map(std::string::ToString::to_string).collect()
     }
 
     #[test]

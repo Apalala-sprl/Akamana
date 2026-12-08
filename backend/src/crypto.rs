@@ -25,7 +25,7 @@ use openssl::{
     },
 };
 use rand::RngCore;
-use rand_core::OsRng;
+use russh::keys::ssh_key;
 use sqlx::MySqlPool;
 use ssh_key::{
     certificate::{Builder as SshCertBuilder, CertType},
@@ -33,6 +33,7 @@ use ssh_key::{
     public::PublicKey as SshPublicKey,
     Algorithm, Certificate as SshCertificate, HashAlg, LineEnding, Mpint,
 };
+use std::fmt::Write as _;
 
 pub struct TlsMaterial {
     pub serial_hex: String,
@@ -127,7 +128,7 @@ fn sign_digest_for_key(key: &PKey<Private>) -> MessageDigest {
 fn generate_tls_keypair(cipher: &str, key_length: i32) -> Result<PKey<Private>, AppError> {
     match cipher {
         "rsa" => {
-            let bits = key_length.clamp(2048, 8192) as u32;
+            let bits = u32::try_from(key_length.clamp(2048, 8192)).unwrap_or(2048);
             let rsa = Rsa::generate(bits)
                 .map_err(|e| AppError::Internal(format!("rsa key generation failed: {e}")))?;
             PKey::from_rsa(rsa)
@@ -200,8 +201,8 @@ pub fn decrypt_secret(cfg: &Config, payload: &str) -> Result<String, AppError> {
 pub fn sha256_hex(value: &str) -> String {
     let digest = openssl::sha::sha256(value.as_bytes());
     let mut out = String::with_capacity(64);
-    for b in digest.iter() {
-        out.push_str(&format!("{b:02x}"));
+    for b in &digest {
+        let _ = write!(out, "{b:02x}");
     }
     out
 }
@@ -242,12 +243,10 @@ pub async fn ensure_root_ca(pool: &MySqlPool, cfg: &Config) -> Result<(), AppErr
         return Ok(());
     }
 
-    let auto_create = std::env::var("AUTO_CREATE_ROOT_CA")
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            v == "true" || v == "1" || v == "yes"
-        })
-        .unwrap_or(false);
+    let auto_create = std::env::var("AUTO_CREATE_ROOT_CA").is_ok_and(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        v == "true" || v == "1" || v == "yes"
+    });
     if !auto_create {
         tracing::info!(
             "no root CA configured; import one with POST /api/v1/certificates/root/import \
@@ -295,7 +294,7 @@ pub async fn ensure_root_ca(pool: &MySqlPool, cfg: &Config) -> Result<(), AppErr
 fn append_name_entry(
     builder: &mut X509NameBuilder,
     nid: Nid,
-    value: &Option<String>,
+    value: Option<&String>,
 ) -> Result<(), AppError> {
     if let Some(v) = value {
         let v = v.trim();
@@ -311,11 +310,11 @@ fn append_name_entry(
 fn build_subject_with_dn(cn: &str, dn: &SubjectDn) -> Result<X509Name, AppError> {
     let mut name = X509NameBuilder::new()
         .map_err(|e| AppError::Internal(format!("x509 name builder failed: {e}")))?;
-    append_name_entry(&mut name, Nid::COUNTRYNAME, &dn.country)?;
-    append_name_entry(&mut name, Nid::STATEORPROVINCENAME, &dn.state)?;
-    append_name_entry(&mut name, Nid::LOCALITYNAME, &dn.locality)?;
-    append_name_entry(&mut name, Nid::ORGANIZATIONNAME, &dn.organization)?;
-    append_name_entry(&mut name, Nid::ORGANIZATIONALUNITNAME, &dn.org_unit)?;
+    append_name_entry(&mut name, Nid::COUNTRYNAME, dn.country.as_ref())?;
+    append_name_entry(&mut name, Nid::STATEORPROVINCENAME, dn.state.as_ref())?;
+    append_name_entry(&mut name, Nid::LOCALITYNAME, dn.locality.as_ref())?;
+    append_name_entry(&mut name, Nid::ORGANIZATIONNAME, dn.organization.as_ref())?;
+    append_name_entry(&mut name, Nid::ORGANIZATIONALUNITNAME, dn.org_unit.as_ref())?;
     name.append_entry_by_nid(Nid::COMMONNAME, cn)
         .map_err(|e| AppError::Internal(format!("x509 CN add failed: {e}")))?;
     Ok(name.build())
@@ -328,7 +327,7 @@ fn dn_from_cert(cert: &X509) -> SubjectDn {
         cert.subject_name()
             .entries_by_nid(nid)
             .next()
-            .and_then(|e| e.data().as_utf8().ok().map(|s| s.to_string()))
+            .and_then(|e| e.data().to_string().ok())
     };
     SubjectDn {
         country: get(Nid::COUNTRYNAME),
@@ -382,7 +381,7 @@ fn build_root_ca_cert(
         .map_err(|e| AppError::Internal(format!("apply not_before failed: {e}")))?;
     builder
         .set_not_after(
-            Asn1Time::days_from_now((years * 365) as u32)
+            Asn1Time::days_from_now(u32::try_from(years * 365).unwrap_or(0))
                 .map_err(|e| AppError::Internal(format!("set not_after failed: {e}")))?
                 .as_ref(),
         )
@@ -468,7 +467,7 @@ pub async fn create_root_ca(
     let next_id: Option<(i32,)> = sqlx::query_as("SELECT COALESCE(MAX(id), 0) + 1 FROM root_ca")
         .fetch_optional(pool)
         .await?;
-    let root_id = next_id.map(|r| r.0).unwrap_or(1);
+    let root_id = next_id.map_or(1, |r| r.0);
     let normalized_cipher = normalize_tls_cipher(params.cipher);
     let normalized_key_length = params.key_length.unwrap_or(if normalized_cipher == "rsa" {
         4096
@@ -529,6 +528,10 @@ async fn load_root_material_by_id(
     Ok((cert, key))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 pub async fn generate_tls_material(
     pool: &MySqlPool,
     cfg: &Config,
@@ -592,7 +595,7 @@ pub async fn generate_tls_material(
         .map_err(|e| AppError::Internal(format!("apply leaf not_before failed: {e}")))?;
     builder
         .set_not_after(
-            Asn1Time::days_from_now(params.valid_days as u32)
+            Asn1Time::days_from_now(u32::try_from(params.valid_days).unwrap_or(0))
                 .map_err(|e| AppError::Internal(format!("leaf not_after failed: {e}")))?
                 .as_ref(),
         )
@@ -774,18 +777,21 @@ pub struct SshKeyAnalysis {
 
 /// Bit length of a multi-precision integer, ignoring leading zero padding.
 fn mpint_bits(m: &Mpint) -> u32 {
-    let bytes = m.as_positive_bytes().unwrap_or_else(|| m.as_bytes());
+    // Les zéros de tête (dont l'octet de signe d'un entier positif) sont ignorés ci-dessous.
+    let bytes = m.as_bytes();
     let significant: Vec<u8> = bytes.iter().copied().skip_while(|b| *b == 0).collect();
     match significant.split_first() {
         None => 0,
-        Some((first, rest)) => (rest.len() as u32) * 8 + (8 - first.leading_zeros()),
+        Some((first, rest)) => {
+            u32::try_from(rest.len()).unwrap_or(u32::MAX / 16) * 8 + (8 - first.leading_zeros())
+        }
     }
 }
 
 fn describe_key(data: &ssh_key::public::KeyData) -> (String, String, Option<u32>) {
     let algorithm = data.algorithm().as_str().to_string();
     if let Some(rsa) = data.rsa() {
-        return ("rsa".to_string(), algorithm, Some(mpint_bits(&rsa.n)));
+        return ("rsa".to_string(), algorithm, Some(mpint_bits(rsa.n())));
     }
     if data.is_ed25519() {
         return ("ed25519".to_string(), algorithm, Some(256));
@@ -799,7 +805,7 @@ fn describe_key(data: &ssh_key::public::KeyData) -> (String, String, Option<u32>
         return ("ecdsa".to_string(), algorithm, Some(bits));
     }
     if let Some(dsa) = data.dsa() {
-        return ("dsa".to_string(), algorithm, Some(mpint_bits(&dsa.p)));
+        return ("dsa".to_string(), algorithm, Some(mpint_bits(dsa.p())));
     }
     ("other".to_string(), algorithm, None)
 }
@@ -896,7 +902,9 @@ pub fn analyze_ssh_key(
         );
     }
 
-    let encrypted = parsed_private.as_ref().is_some_and(|k| k.is_encrypted());
+    let encrypted = parsed_private
+        .as_ref()
+        .is_some_and(russh::keys::PrivateKey::is_encrypted);
     if encrypted {
         warnings.push(
             "This private key is protected by a passphrase. Akamana cannot use it for unattended deployment until it is supplied without one."
@@ -908,7 +916,7 @@ pub fn analyze_ssh_key(
     appraise(&family, bits, &mut errors, &mut warnings);
 
     let comment = {
-        let c = reference.comment().trim();
+        let c = reference.comment().as_str_lossy().trim();
         if c.is_empty() {
             warnings.push(
                 "The key carries no comment; a comment such as an owner or hostname makes it far easier to recognise later."
@@ -942,8 +950,11 @@ pub fn analyze_ssh_key(
 }
 
 pub fn generate_ssh_material(comment: &str, valid_days: i64) -> Result<SshMaterial, AppError> {
-    let private_key = SshPrivateKey::random(&mut OsRng, Algorithm::Ed25519)
-        .map_err(|e| AppError::Internal(format!("ssh key generation failed: {e}")))?;
+    let private_key = SshPrivateKey::random(
+        &mut rand_ssh::rand_core::UnwrapErr(rand_ssh::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .map_err(|e| AppError::Internal(format!("ssh key generation failed: {e}")))?;
     let public_key = private_key
         .public_key()
         .to_openssh()
@@ -958,7 +969,7 @@ pub fn generate_ssh_material(comment: &str, valid_days: i64) -> Result<SshMateri
 
     let valid_from = Utc::now();
     let valid_to = valid_from + Duration::days(valid_days);
-    let public_with_comment = format!("{} {}", public_key, comment);
+    let public_with_comment = format!("{public_key} {comment}");
 
     Ok(SshMaterial {
         algorithm: "ed25519".to_string(),
@@ -983,8 +994,11 @@ pub struct SshCaMaterial {
 /// Generates an Ed25519 SSH Certificate Authority keypair. `comment` labels the
 /// CA public key (e.g. "Akamana SSH User CA").
 pub fn generate_ssh_ca_material(comment: &str) -> Result<SshCaMaterial, AppError> {
-    let private_key = SshPrivateKey::random(&mut OsRng, Algorithm::Ed25519)
-        .map_err(|e| AppError::Internal(format!("ssh ca key generation failed: {e}")))?;
+    let private_key = SshPrivateKey::random(
+        &mut rand_ssh::rand_core::UnwrapErr(rand_ssh::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .map_err(|e| AppError::Internal(format!("ssh ca key generation failed: {e}")))?;
     let public_key = private_key
         .public_key()
         .to_openssh()
@@ -999,12 +1013,13 @@ pub fn generate_ssh_ca_material(comment: &str) -> Result<SshCaMaterial, AppError
 
     Ok(SshCaMaterial {
         algorithm: "ed25519".to_string(),
-        public_key: format!("{} {}", public_key, comment),
+        public_key: format!("{public_key} {comment}"),
         private_key: private_text.to_string(),
         fingerprint_sha256: fingerprint,
     })
 }
 
+#[derive(Clone, Copy)]
 pub struct SshCertParams<'a> {
     /// "user" or "host".
     pub cert_type: &'a str,
@@ -1096,6 +1111,10 @@ fn options_to_vec(map: &ssh_key::certificate::OptionsMap) -> Vec<(String, String
 /// LOGIQUE : parser, vérifier la signature, décrire les deux clés en jeu,
 /// confronter les dates à l'heure courante, puis appliquer les règles qu'un
 /// administrateur appliquerait de tête.
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 pub fn analyze_ssh_certificate(
     certificate_text: &str,
     private_text: Option<&str>,
@@ -1122,6 +1141,14 @@ pub fn analyze_ssh_certificate(
         };
         AppError::Validation(format!("certificate could not be parsed: {e}.{hint}"))
     })?;
+    // `ssh-keygen -V always:forever` écrit u64::MAX en date de fin. Le lecteur de ssh-key 0.7
+    // l'accepte désormais ; la règle, elle, ne change pas : un certificat permanent est refusé,
+    // avec la marche à suivre.
+    if cert.valid_before() == u64::MAX {
+        return Err(AppError::Validation(
+            "The certificate has no expiry (`valid forever`). Re-issue it with an explicit end date: `ssh-keygen -s ca -V +52w …`. A permanent SSH certificate is a key with extra steps anyway.".to_string(),
+        ));
+    }
 
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -1160,8 +1187,9 @@ pub fn analyze_ssh_certificate(
     let (known_ca_id, known_ca_name) = known_cas
         .iter()
         .find(|(_, _, fp)| *fp == ca_fingerprint)
-        .map(|(id, name, _)| (Some(id.clone()), Some(name.clone())))
-        .unwrap_or((None, None));
+        .map_or((None, None), |(id, name, _)| {
+            (Some(id.clone()), Some(name.clone()))
+        });
     if known_ca_name.is_none() {
         warnings.push(
             "The signing CA is not one of this instance's own: the certificate can be recorded, but Akamana cannot revoke it or issue a replacement."
@@ -1323,17 +1351,21 @@ pub fn sign_ssh_certificate(
 
     let valid_from = Utc::now();
     let valid_to = valid_from + Duration::days(p.valid_days);
-    let valid_after = valid_from.timestamp().max(0) as u64;
-    let valid_before = valid_to.timestamp().max(0) as u64;
+    let valid_after = u64::try_from(valid_from.timestamp()).unwrap_or(0);
+    let valid_before = u64::try_from(valid_to.timestamp()).unwrap_or(0);
 
     let cert_type = match p.cert_type {
         "host" => CertType::Host,
         _ => CertType::User,
     };
 
-    let mut builder =
-        SshCertBuilder::new_with_random_nonce(&mut OsRng, &subject, valid_after, valid_before)
-            .map_err(|e| AppError::Internal(format!("ssh cert builder init failed: {e}")))?;
+    let mut builder = SshCertBuilder::new_with_random_nonce(
+        &mut rand_ssh::rand_core::UnwrapErr(rand_ssh::rngs::SysRng),
+        &subject,
+        valid_after,
+        valid_before,
+    )
+    .map_err(|e| AppError::Internal(format!("ssh cert builder init failed: {e}")))?;
     builder
         .serial(p.serial)
         .map_err(|e| AppError::Internal(format!("ssh cert serial failed: {e}")))?;
@@ -1492,18 +1524,15 @@ pub(crate) fn dedup_crl_rows(
             .trim_start_matches("0x")
             .trim_start_matches('0')
             .to_ascii_uppercase();
-        match seen.get(&key) {
-            Some(&i) => {
-                if let Some(kept) = out.get_mut(i) {
-                    if at < kept.1 {
-                        kept.1 = at;
-                    }
+        if let Some(&i) = seen.get(&key) {
+            if let Some(kept) = out.get_mut(i) {
+                if at < kept.1 {
+                    kept.1 = at;
                 }
             }
-            None => {
-                seen.insert(key, out.len());
-                out.push((serial, at));
-            }
+        } else {
+            seen.insert(key, out.len());
+            out.push((serial, at));
         }
     }
     out
@@ -1615,7 +1644,7 @@ pub async fn generate_crl_der(
     let params = rcgen::CertificateRevocationListParams {
         this_update: to_offset(now)?,
         next_update: to_offset(now + Duration::days(7))?,
-        crl_number: rcgen::SerialNumber::from(now.timestamp().max(0) as u64),
+        crl_number: rcgen::SerialNumber::from(u64::try_from(now.timestamp()).unwrap_or(0)),
         issuing_distribution_point: None,
         revoked_certs: revoked,
         key_identifier_method: rcgen::KeyIdMethod::Sha256,
@@ -1659,13 +1688,17 @@ mod crl_dedup_tests {
 
 #[cfg(test)]
 mod ssh_analysis_tests {
-    use super::{analyze_ssh_key, Algorithm, LineEnding, OsRng, SshPrivateKey};
+    use super::{analyze_ssh_key, Algorithm, LineEnding, SshPrivateKey};
 
     // Helper rather than `unwrap`: the crate denies panicking accessors, tests
     // included. A generation failure surfaces as a skipped assertion, not a
     // panic that hides which case broke.
     fn make_pair() -> Option<(String, String)> {
-        let key = SshPrivateKey::random(&mut OsRng, Algorithm::Ed25519).ok()?;
+        let key = SshPrivateKey::random(
+            &mut rand_ssh::rand_core::UnwrapErr(rand_ssh::rngs::SysRng),
+            Algorithm::Ed25519,
+        )
+        .ok()?;
         let public = key.public_key().to_openssh().ok()?;
         let private = key.to_openssh(LineEnding::LF).ok()?;
         Some((public, private.to_string()))
@@ -1867,7 +1900,7 @@ amVcouaNDbODq0rD2O0MAAAABW90aGVy
         const FOREVER: &str = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIFoSVF468fWnCqNFZUJI6BIwlfOyrk6KzV3AdpA8XyBmAAAAIHu57SbGP8xmAXVdyyZqYU+pEV5YvYhkkNK4O0sepQLKAAAAAAAAACoAAAABAAAADWFsaWNlLWZvcmV2ZXIAAAATAAAABWFsaWNlAAAABmRlcGxveQAAAAAAAAAA//////////8AAAAAAAAAggAAABVwZXJtaXQtWDExLWZvcndhcmRpbmcAAAAAAAAAF3Blcm1pdC1hZ2VudC1mb3J3YXJkaW5nAAAAAAAAABZwZXJtaXQtcG9ydC1mb3J3YXJkaW5nAAAAAAAAAApwZXJtaXQtcHR5AAAAAAAAAA5wZXJtaXQtdXNlci1yYwAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACAWhDa9Y9GDJUDX62otZbFWH2LqYUZ2AGbs7k98bRczWwAAAFMAAAALc3NoLWVkMjU1MTkAAABAHydfeafAZvA3SufS8tU2xaOieT6iLCVqsNslf8Yo0iPuCWUh495wryIhcFds5MlO9x9tplQHRKiI5htTROK3CA== alice@example";
         match analyze_ssh_certificate(FOREVER, None, &known()) {
             Err(crate::errors::AppError::Validation(msg)) => {
-                assert!(msg.contains("no expiry"), "message was: {msg}")
+                assert!(msg.contains("no expiry"), "message was: {msg}");
             }
             other => panic!("expected a validation error, got {other:?}"),
         }
@@ -1878,7 +1911,7 @@ amVcouaNDbODq0rD2O0MAAAABW90aGVy
         let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHu57SbGP8xmAXVdyyZqYU+pEV5YvYhkkNK4O0sepQLK alice@example";
         match analyze_ssh_certificate(key, None, &known()) {
             Err(crate::errors::AppError::Validation(msg)) => {
-                assert!(msg.contains("-cert-v01@openssh.com"), "message was: {msg}")
+                assert!(msg.contains("-cert-v01@openssh.com"), "message was: {msg}");
             }
             other => panic!("expected a validation error, got {other:?}"),
         }

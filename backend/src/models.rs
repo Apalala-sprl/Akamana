@@ -248,7 +248,7 @@ pub struct GenerateTlsKeyRequest {
     pub cipher: Option<String>,
     #[validate(range(min = 256, max = 8192))]
     pub key_length: Option<i32>,
-    /// DNS names and/or IP addresses the certificate must be valid for (SubjectAltName).
+    /// DNS names and/or IP addresses the certificate must be valid for (`SubjectAltName`).
     pub sans: Option<Vec<String>>,
     /// mTLS purpose: "server" (default), "client", or "both".
     #[validate(length(max = 16))]
@@ -356,7 +356,7 @@ pub struct ChangePasswordRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct SaveProfilePictureRequest {
-    #[validate(length(min = 20, max = 131072))]
+    #[validate(length(min = 20, max = 131_072))]
     pub picture_data_url: String,
 }
 
@@ -500,11 +500,11 @@ pub struct PublishKeyRequest {
 pub struct ImportRootCaRequest {
     #[validate(length(min = 2, max = 255))]
     pub organization: String,
-    #[validate(length(min = 32, max = 262144))]
+    #[validate(length(min = 32, max = 262_144))]
     pub cert_pem: String,
     /// Optional. Without it the root is a trust anchor only — Akamana can publish
     /// and distribute it but cannot sign intermediates/leaves under it.
-    #[validate(length(min = 0, max = 262144))]
+    #[validate(length(min = 0, max = 262_144))]
     pub private_key_pem: Option<String>,
     #[validate(length(max = 1024))]
     pub description: Option<String>,
@@ -519,9 +519,9 @@ pub struct ImportTlsCertificateRequest {
     pub cert_level: Option<String>,
     #[validate(length(min = 0, max = 36))]
     pub parent_cert_id: Option<String>,
-    #[validate(length(min = 32, max = 262144))]
+    #[validate(length(min = 32, max = 262_144))]
     pub cert_pem: String,
-    #[validate(length(min = 0, max = 262144))]
+    #[validate(length(min = 0, max = 262_144))]
     pub private_key_pem: Option<String>,
     pub publish_private_key: bool,
     #[validate(length(min = 2, max = 64))]
@@ -581,7 +581,7 @@ pub struct CreateIntermediateRequest {
 pub struct AnalyzeSshKeyRequest {
     #[validate(length(max = 65536))]
     pub public_key: Option<String>,
-    #[validate(length(max = 262144))]
+    #[validate(length(max = 262_144))]
     pub private_key: Option<String>,
 }
 
@@ -600,7 +600,7 @@ pub struct ImportSshKeyRequest {
     pub ssh_username: String,
     #[validate(length(min = 32, max = 65536))]
     pub public_key: String,
-    #[validate(length(min = 0, max = 262144))]
+    #[validate(length(min = 0, max = 262_144))]
     pub private_key: Option<String>,
     #[validate(length(min = 2, max = 64))]
     pub cipher: String,
@@ -1039,6 +1039,10 @@ pub struct UpdateHostApplicationRequest {
     pub credential_id: Option<String>,
     /// Absent = inchangé, `null` = hérite de l'application, `true`/`false` =
     /// valeur imposée sur cette cible.
+    #[allow(
+        clippy::option_option,
+        reason = "PATCH à trois états : absent = inchangé, null = hérite, valeur = imposée"
+    )]
     #[serde(default, deserialize_with = "deserialize_present")]
     pub use_sudo: Option<Option<bool>>,
     #[validate(length(max = 512))]

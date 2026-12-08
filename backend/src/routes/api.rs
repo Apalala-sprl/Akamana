@@ -54,6 +54,7 @@ use openssl::{
 use rand_core::OsRng;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
+use std::fmt::Write as _;
 use std::{collections::HashMap, net::IpAddr};
 use uuid::Uuid;
 use validator::Validate;
@@ -64,6 +65,10 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
@@ -433,7 +438,7 @@ pub async fn serve_crl(
         .into_response())
 }
 
-/// Serves the machine-readable OpenAPI spec. Public (allow-listed in
+/// Serves the machine-readable `OpenAPI` spec. Public (allow-listed in
 /// `auth_guard`) so scripts can discover the API without a token.
 pub async fn openapi_spec() -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -445,7 +450,7 @@ pub async fn openapi_spec() -> axum::response::Response {
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 struct PaginationParams {
     limit: Option<i64>,
     offset: Option<i64>,
@@ -679,7 +684,7 @@ async fn consume_recovery_code(state: &AppState, user_id: &str, code: &str) -> A
 }
 
 fn now_unix() -> u64 {
-    Utc::now().timestamp().max(0) as u64
+    u64::try_from(Utc::now().timestamp()).unwrap_or(0)
 }
 
 /// Vérifie un code TOTP et le consomme : le pas de temps accepté est mémorisé,
@@ -720,12 +725,11 @@ pub async fn login(
     enforce_login_rate_limit(&state.pool, &payload.username, &ip).await?;
 
     let candidate = load_local_user(&state.pool, &payload.username).await?;
-    let password_ok = match &candidate {
-        Some(user) => verify_password(&user.password_hash, &payload.password),
-        None => {
-            spend_password_verification_time(&payload.password);
-            false
-        }
+    let password_ok = if let Some(user) = &candidate {
+        verify_password(&user.password_hash, &payload.password)
+    } else {
+        spend_password_verification_time(&payload.password);
+        false
     };
 
     let Some(user) = candidate.filter(|_| password_ok) else {
@@ -1275,7 +1279,7 @@ async fn passkey_register_start(
 
     let (challenge, registration) = webauthn
         .start_passkey_registration(user_uuid, &user.username, &user.username, Some(exclude))
-        .map_err(|e| passkey::ceremony_error("register_start", e))?;
+        .map_err(|e| passkey::ceremony_error("register_start", &e))?;
 
     let challenge_id =
         store_webauthn_challenge(&state, &user.username, "register", &registration).await?;
@@ -1307,7 +1311,7 @@ async fn passkey_register_finish(
 
     let registered = webauthn
         .finish_passkey_registration(&credential, &registration)
-        .map_err(|e| passkey::ceremony_error("register_finish", e))?;
+        .map_err(|e| passkey::ceremony_error("register_finish", &e))?;
 
     let id = Uuid::new_v4().to_string();
     let passkey_json = serde_json::to_string(&registered)
@@ -1415,7 +1419,7 @@ async fn passkey_login_start(
 
     let (challenge, authentication) = webauthn
         .start_passkey_authentication(&passkeys)
-        .map_err(|e| passkey::ceremony_error("auth_start", e))?;
+        .map_err(|e| passkey::ceremony_error("auth_start", &e))?;
     let challenge_id =
         store_webauthn_challenge(&state, &user.username, "authenticate", &authentication).await?;
 
@@ -1470,7 +1474,7 @@ async fn passkey_login_finish(
                 passkey::describe_assertion(&credential)
             );
             record_login_attempt(&state.pool, &username, &ip, false).await;
-            return Err(passkey::ceremony_error("auth_finish", e));
+            return Err(passkey::ceremony_error("auth_finish", &e));
         }
     };
 
@@ -2782,15 +2786,14 @@ async fn import_ssh_certificate(
     };
     let valid_from = analysis
         .valid_from
-        .map(|d| d.naive_utc())
-        .unwrap_or_else(|| Utc::now().naive_utc());
+        .map_or_else(|| Utc::now().naive_utc(), |d| d.naive_utc());
     // La colonne valid_to n'est pas nullable ; un certificat sans expiration est
     // enregistré très loin dans le futur, et l'avertissement de l'analyse dit
     // déjà ce qu'il faut en penser.
-    let valid_to = analysis
-        .valid_to
-        .map(|d| d.naive_utc())
-        .unwrap_or_else(|| (Utc::now() + chrono::Duration::days(36500)).naive_utc());
+    let valid_to = analysis.valid_to.map_or_else(
+        || (Utc::now() + chrono::Duration::days(36500)).naive_utc(),
+        |d| d.naive_utc(),
+    );
 
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().naive_utc();
@@ -2866,6 +2869,10 @@ async fn analyze_ssh_key_endpoint(
     })?))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn add_monitored_domain(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -2901,37 +2908,36 @@ async fn add_monitored_domain(
             .fetch_optional(&state.pool)
             .await?;
 
-    let (machine_id, machine_hostname, machine_created) = match existing {
-        Some((id, hostname)) => (id, hostname, false),
-        None => {
-            let id = Uuid::new_v4().to_string();
-            let now = Utc::now().naive_utc();
-            sqlx::query(
-                "INSERT INTO machines (id, hostname, ip_address, owner, environment, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&domain)
-            .bind(&ip)
-            .bind(payload.owner.clone().unwrap_or_default())
-            .bind(payload.environment.clone().unwrap_or_default())
-            .bind(now)
-            .bind(now)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| AppError::Validation(format!("unable to create host: {e}")))?;
+    let (machine_id, machine_hostname, machine_created) = if let Some((id, hostname)) = existing {
+        (id, hostname, false)
+    } else {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().naive_utc();
+        sqlx::query(
+            "INSERT INTO machines (id, hostname, ip_address, owner, environment, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&domain)
+        .bind(&ip)
+        .bind(payload.owner.clone().unwrap_or_default())
+        .bind(payload.environment.clone().unwrap_or_default())
+        .bind(now)
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| AppError::Validation(format!("unable to create host: {e}")))?;
 
-            audit(
-                &state,
-                &auth_user.username,
-                "machine.create",
-                "machine",
-                &id,
-                json!({"hostname": domain, "ip": ip, "via": "monitored_domain"}),
-            )
-            .await?;
+        audit(
+            &state,
+            &auth_user.username,
+            "machine.create",
+            "machine",
+            &id,
+            json!({"hostname": domain, "ip": ip, "via": "monitored_domain"}),
+        )
+        .await?;
 
-            (id, domain.clone(), true)
-        }
+        (id, domain.clone(), true)
     };
 
     // Probe before registering: monitoring a port nothing listens on produces a
@@ -2963,26 +2969,25 @@ async fn add_monitored_domain(
     .fetch_optional(&state.pool)
     .await?;
 
-    let (port_id, port_created) = match existing_port {
-        Some((id,)) => (id, false),
-        None => {
-            let id = Uuid::new_v4().to_string();
-            let now = Utc::now().naive_utc();
-            sqlx::query(
-                "INSERT INTO machine_monitor_ports (id, machine_id, port, sni_host, monitor_enabled, check_tls, created_at, updated_at) VALUES (?, ?, ?, ?, true, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&machine_id)
-            .bind(port)
-            .bind(&domain)
-            .bind(port != 80)
-            .bind(now)
-            .bind(now)
-            .execute(&state.pool)
-            .await
-            .map_err(|e| AppError::Validation(format!("unable to add monitored domain: {e}")))?;
-            (id, true)
-        }
+    let (port_id, port_created) = if let Some((id,)) = existing_port {
+        (id, false)
+    } else {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().naive_utc();
+        sqlx::query(
+            "INSERT INTO machine_monitor_ports (id, machine_id, port, sni_host, monitor_enabled, check_tls, created_at, updated_at) VALUES (?, ?, ?, ?, true, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&machine_id)
+        .bind(port)
+        .bind(&domain)
+        .bind(port != 80)
+        .bind(now)
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| AppError::Validation(format!("unable to add monitored domain: {e}")))?;
+        (id, true)
     };
 
     audit(
@@ -3181,6 +3186,10 @@ async fn ensure_root_not_revoked(state: &AppState, root_id: i32) -> AppResult<()
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 pub(crate) async fn generate_tls_key(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -3345,7 +3354,7 @@ pub(crate) async fn generate_tls_key(
 fn detect_cert_cipher_and_bits(cert: &X509) -> (String, i32) {
     match cert.public_key() {
         Ok(pkey) => {
-            let bits = pkey.bits() as i32;
+            let bits = i32::try_from(pkey.bits()).unwrap_or(i32::MAX);
             let cipher = match pkey.id() {
                 Id::RSA => "rsa",
                 Id::EC => "ecdsa_p256",
@@ -3377,8 +3386,7 @@ async fn import_root_ca(
         subject
             .entries_by_nid(nid)
             .next()
-            .and_then(|e| e.data().as_utf8().ok())
-            .map(|s| s.to_string())
+            .and_then(|e| e.data().to_string().ok())
     };
     let common_name = field(Nid::COMMONNAME).unwrap_or_else(|| payload.organization.clone());
 
@@ -3425,7 +3433,7 @@ async fn import_root_ca(
     let next_id: Option<(i32,)> = sqlx::query_as("SELECT COALESCE(MAX(id), 0) + 1 FROM root_ca")
         .fetch_optional(&state.pool)
         .await?;
-    let root_id = next_id.map(|r| r.0).unwrap_or(1);
+    let root_id = next_id.map_or(1, |r| r.0);
 
     sqlx::query(
         "INSERT INTO root_ca (id, common_name, organization, description, cert_pem, private_key_enc, not_before, not_after, created_at, cipher, key_length, country, state, locality, org_unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -3470,6 +3478,10 @@ async fn import_root_ca(
     })))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn import_tls_certificate(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -3513,8 +3525,7 @@ async fn import_tls_certificate(
         .subject_name()
         .entries_by_nid(Nid::COMMONNAME)
         .next()
-        .and_then(|e| e.data().as_utf8().ok())
-        .map(|s| s.to_string())
+        .and_then(|e| e.data().to_string().ok())
         .unwrap_or_else(|| "Imported certificate".to_string());
     let valid_from_txt = cert.not_before().to_string();
     let valid_to_txt = cert.not_after().to_string();
@@ -3610,12 +3621,10 @@ async fn import_ssh_key(
     };
 
     let id = Uuid::new_v4().to_string();
-    let fingerprint = payload
-        .public_key
-        .split_whitespace()
-        .nth(1)
-        .map(|s| format!("imported:{s}"))
-        .unwrap_or_else(|| "imported:unknown".to_string());
+    let fingerprint = payload.public_key.split_whitespace().nth(1).map_or_else(
+        || "imported:unknown".to_string(),
+        |s| format!("imported:{s}"),
+    );
     let key_enc = if let Some(k) = payload
         .private_key
         .as_ref()
@@ -4207,7 +4216,7 @@ async fn get_tls_cert(
     } else {
         "not published".to_string()
     };
-    Ok(Json(tls_detail_json(TlsDetail {
+    Ok(Json(tls_detail_json(&TlsDetail {
         id: row.0,
         common_name: row.1,
         cert_pem: row.2,
@@ -4233,7 +4242,7 @@ struct TlsDetail {
     valid_to: chrono::NaiveDateTime,
 }
 
-fn tls_detail_json(d: TlsDetail) -> serde_json::Value {
+fn tls_detail_json(d: &TlsDetail) -> serde_json::Value {
     json!({
         "id": d.id,
         "common_name": d.common_name,
@@ -4305,7 +4314,7 @@ async fn export_tls_public(
     );
     headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
-        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
+        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
             .map_err(|e| AppError::Internal(format!("content disposition error: {e}")))?,
     );
     Ok((headers, row.1))
@@ -4349,7 +4358,7 @@ async fn export_tls_private(
     );
     headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
-        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
+        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
             .map_err(|e| AppError::Internal(format!("content disposition error: {e}")))?,
     );
     Ok((headers, decrypt_secret(&state.cfg, &row.1)?))
@@ -4366,8 +4375,8 @@ async fn export_tls_cert(
     auth_user: AuthenticatedUser,
 ) -> AppResult<axum::response::Response> {
     // Lecture TLS : administrateurs TLS, auditeurs, ou jeton portant tls:read.
-    authorize(&auth_user, "tls:read", can_read_inventory(&auth_user.role))?;
     use axum::response::IntoResponse;
+    authorize(&auth_user, "tls:read", can_read_inventory(&auth_user.role))?;
     let row: (String, String, String, bool) = sqlx::query_as(
         "SELECT common_name, cert_pem, private_key_enc, allow_private_key_export FROM tls_keys WHERE id = ?",
     )
@@ -4377,57 +4386,59 @@ async fn export_tls_cert(
     let (cn, cert_pem, key_enc, allow_export) = row;
     let base = download_basename(&cn);
 
-    let (bytes, content_type, filename) =
-        match params.get("format").map(|s| s.as_str()).unwrap_or("pem") {
-            "der" | "cer" => (
-                cert_pem_to_der(&cert_pem)?,
-                "application/pkix-cert",
-                format!("{base}.der"),
-            ),
-            "pkcs12" | "pfx" | "p12" => {
-                // Un .pfx contient la clé privée : même règle que l'export de
-                // clé — humain, rôle de gestion TLS, trace d'audit. Le scope
-                // tls:read d'un jeton ne suffit pas.
-                require_human(&auth_user)?;
-                if !can_manage_tls(&auth_user.role) || !allow_export {
-                    return Err(AppError::Forbidden);
-                }
-                audit(
-                    &state,
-                    &auth_user.username,
-                    "tls.export_private_key",
-                    "tls_key",
-                    &id,
-                    json!({"common_name": cn, "format": "pkcs12"}),
-                )
-                .await?;
-                let key_pem = decrypt_secret(&state.cfg, &key_enc)?;
-                if key_pem.trim().is_empty() {
-                    return Err(AppError::Validation(
-                        "no private key is stored for this certificate".to_string(),
-                    ));
-                }
-                // Le mot de passe du .pfx voyage dans un en-tête : en
-                // paramètre d'URL il finissait dans les journaux d'accès de
-                // chaque proxy. Le paramètre reste lu pour les anciens clients.
-                let password = headers
-                    .get("x-export-password")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string)
-                    .or_else(|| params.get("password").cloned())
-                    .unwrap_or_default();
-                (
-                    build_pkcs12(&cert_pem, &key_pem, &password, &cn)?,
-                    "application/x-pkcs12",
-                    format!("{base}.pfx"),
-                )
+    let (bytes, content_type, filename) = match params
+        .get("format")
+        .map_or("pem", std::string::String::as_str)
+    {
+        "der" | "cer" => (
+            cert_pem_to_der(&cert_pem)?,
+            "application/pkix-cert",
+            format!("{base}.der"),
+        ),
+        "pkcs12" | "pfx" | "p12" => {
+            // Un .pfx contient la clé privée : même règle que l'export de
+            // clé — humain, rôle de gestion TLS, trace d'audit. Le scope
+            // tls:read d'un jeton ne suffit pas.
+            require_human(&auth_user)?;
+            if !can_manage_tls(&auth_user.role) || !allow_export {
+                return Err(AppError::Forbidden);
             }
-            _ => (
-                cert_pem.into_bytes(),
-                "application/x-pem-file",
-                format!("{base}.pem"),
-            ),
-        };
+            audit(
+                &state,
+                &auth_user.username,
+                "tls.export_private_key",
+                "tls_key",
+                &id,
+                json!({"common_name": cn, "format": "pkcs12"}),
+            )
+            .await?;
+            let key_pem = decrypt_secret(&state.cfg, &key_enc)?;
+            if key_pem.trim().is_empty() {
+                return Err(AppError::Validation(
+                    "no private key is stored for this certificate".to_string(),
+                ));
+            }
+            // Le mot de passe du .pfx voyage dans un en-tête : en
+            // paramètre d'URL il finissait dans les journaux d'accès de
+            // chaque proxy. Le paramètre reste lu pour les anciens clients.
+            let password = headers
+                .get("x-export-password")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+                .or_else(|| params.get("password").cloned())
+                .unwrap_or_default();
+            (
+                build_pkcs12(&cert_pem, &key_pem, &password, &cn)?,
+                "application/x-pkcs12",
+                format!("{base}.pfx"),
+            )
+        }
+        _ => (
+            cert_pem.into_bytes(),
+            "application/x-pem-file",
+            format!("{base}.pem"),
+        ),
+    };
 
     Ok((
         [
@@ -4471,11 +4482,7 @@ fn nginx_websocket_tls_snippet(
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 3600;
     }}
-}}",
-        cert_path = cert_path,
-        key_path = key_path,
-        location = location,
-        upstream = upstream
+}}"
     )
 }
 
@@ -4523,6 +4530,10 @@ fn tls_target_steps(target: &str) -> Vec<String> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn build_tls_deploy_guide(
     Path(id): Path<String>,
     State(state): State<AppState>,
@@ -4712,11 +4723,7 @@ async fn build_tls_deploy_guide(
                 path = shell_escape_single_quotes(key_path)
             ));
         }
-        c.push(format!(
-            "{sudo}{reload}",
-            sudo = sudo,
-            reload = reload_command
-        ));
+        c.push(format!("{sudo}{reload_command}"));
         c
     };
 
@@ -4829,7 +4836,7 @@ async fn export_ssh_public(
     );
     headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
-        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
+        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
             .map_err(|e| AppError::Internal(format!("content disposition error: {e}")))?,
     );
     Ok((headers, row.1))
@@ -4871,7 +4878,7 @@ async fn export_ssh_private(
     );
     headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
-        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
+        axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
             .map_err(|e| AppError::Internal(format!("content disposition error: {e}")))?,
     );
     Ok((headers, decrypt_secret(&state.cfg, &row.1)?))
@@ -4900,10 +4907,10 @@ async fn certificate_tree(
     .bind(root_id)
     .fetch_all(&state.pool)
     .await?;
-    let tls: Vec<serde_json::Value> = tls_rows.into_iter().map(tree_leaf_json).collect();
+    let tls: Vec<serde_json::Value> = tls_rows.iter().map(tree_leaf_json).collect();
 
     Ok(Json(json!({
-        "root": root.map(|r| json!({"id": r.0, "name": r.1, "organization": r.2, "description": r.3, "valid_from": r.4, "valid_to": r.5, "depth": 0})).unwrap_or_else(|| json!({})),
+        "root": root.map_or_else(|| json!({}), |r| json!({"id": r.0, "name": r.1, "organization": r.2, "description": r.3, "valid_from": r.4, "valid_to": r.5, "depth": 0})),
         "leaf": tls,
     })))
 }
@@ -4922,7 +4929,7 @@ type TreeRow = (
 
 /// Un nœud de l'arbre : le numéro de série et les deux dates distinguent des
 /// certificats qui portent le même CN.
-fn tree_leaf_json(r: TreeRow) -> serde_json::Value {
+fn tree_leaf_json(r: &TreeRow) -> serde_json::Value {
     json!({
         "id": r.0,
         "common_name": r.1,
@@ -5218,7 +5225,7 @@ async fn get_session(auth_user: AuthenticatedUser) -> AppResult<Json<serde_json:
 ///
 /// Un serveur réinstallé change de clé : la connexion est alors refusée, à
 /// dessein. Retirer l'épingle est l'équivalent d'éditer `known_hosts` — un
-/// acte d'administration, tracé, que seul un full_admin peut poser.
+/// acte d'administration, tracé, que seul un `full_admin` peut poser.
 async fn list_ssh_host_keys(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -5572,7 +5579,7 @@ async fn create_api_token(
     })))
 }
 
-/// Resolves a token by id, enforcing that the caller owns it or is full_admin.
+/// Resolves a token by id, enforcing that the caller owns it or is `full_admin`.
 /// Returns the token owner username (for auditing).
 async fn load_manageable_token(
     state: &AppState,
@@ -5931,7 +5938,7 @@ async fn get_machine_monitor_settings(
     }
 
     Ok(Json(json!({
-        "monitor_enabled": map.get("machine_monitor_enabled").map(|v| v == "true" || v == "1").unwrap_or(true),
+        "monitor_enabled": map.get("machine_monitor_enabled").is_none_or(|v| v == "true" || v == "1"),
         "frequency_hours": map.get("machine_monitor_frequency_hours").cloned().unwrap_or_else(|| "24".to_string()).parse::<i64>().unwrap_or(24),
         "default_ports_csv": map.get("machine_monitor_default_ports_csv").cloned().unwrap_or_else(|| "443,8443".to_string()),
         "alert_webhook_url": map.get("machine_monitor_alert_webhook_url").cloned().unwrap_or_default(),
@@ -6163,9 +6170,9 @@ async fn list_action_logs(
         "SELECT COUNT(*) FROM audit_logs WHERE (? = '' OR actor LIKE ?) AND (? = '' OR action LIKE ?)",
     )
     .bind(&actor_filter)
-    .bind(format!("%{}%", actor_filter))
+    .bind(format!("%{actor_filter}%"))
     .bind(&action_filter)
-    .bind(format!("%{}%", action_filter))
+    .bind(format!("%{action_filter}%"))
     .fetch_one(&state.pool)
     .await?;
 
@@ -6181,9 +6188,9 @@ async fn list_action_logs(
         "SELECT id, actor, action, target_type, target_id, details_json, created_at FROM audit_logs WHERE (? = '' OR actor LIKE ?) AND (? = '' OR action LIKE ?) ORDER BY created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(&actor_filter)
-    .bind(format!("%{}%", actor_filter))
+    .bind(format!("%{actor_filter}%"))
     .bind(&action_filter)
-    .bind(format!("%{}%", action_filter))
+    .bind(format!("%{action_filter}%"))
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.pool)
@@ -6226,9 +6233,9 @@ async fn list_access_logs(
         "SELECT COUNT(*) FROM access_logs WHERE (? = '' OR actor LIKE ?) AND (? = '' OR path LIKE ?)",
     )
     .bind(&actor_filter)
-    .bind(format!("%{}%", actor_filter))
+    .bind(format!("%{actor_filter}%"))
     .bind(&path_filter)
-    .bind(format!("%{}%", path_filter))
+    .bind(format!("%{path_filter}%"))
     .fetch_one(&state.pool)
     .await?;
 
@@ -6244,9 +6251,9 @@ async fn list_access_logs(
         "SELECT id, actor, source_ip, method, path, status_code, created_at FROM access_logs WHERE (? = '' OR actor LIKE ?) AND (? = '' OR path LIKE ?) ORDER BY created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(&actor_filter)
-    .bind(format!("%{}%", actor_filter))
+    .bind(format!("%{actor_filter}%"))
     .bind(&path_filter)
-    .bind(format!("%{}%", path_filter))
+    .bind(format!("%{path_filter}%"))
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.pool)
@@ -6289,9 +6296,9 @@ async fn list_security_logs(
         "SELECT COUNT(*) FROM security_events WHERE (? = '' OR event_type LIKE ?) AND (? = '' OR source_ip LIKE ?)",
     )
     .bind(&event_filter)
-    .bind(format!("%{}%", event_filter))
+    .bind(format!("%{event_filter}%"))
     .bind(&ip_filter)
-    .bind(format!("%{}%", ip_filter))
+    .bind(format!("%{ip_filter}%"))
     .fetch_one(&state.pool)
     .await?;
 
@@ -6306,9 +6313,9 @@ async fn list_security_logs(
         "SELECT id, event_type, severity, source_ip, details_json, created_at FROM security_events WHERE (? = '' OR event_type LIKE ?) AND (? = '' OR source_ip LIKE ?) ORDER BY created_at DESC LIMIT ? OFFSET ?",
     )
     .bind(&event_filter)
-    .bind(format!("%{}%", event_filter))
+    .bind(format!("%{event_filter}%"))
     .bind(&ip_filter)
-    .bind(format!("%{}%", ip_filter))
+    .bind(format!("%{ip_filter}%"))
     .bind(limit)
     .bind(offset)
     .fetch_all(&state.pool)
@@ -6419,11 +6426,19 @@ pub struct HostMatchResponse {
 /// échoue produit une réponse avec `error` rempli, pas une erreur HTTP — le
 /// formulaire doit rester utilisable hors ligne ou pour un nom pas encore
 /// publié dans le DNS.
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn match_hostname(
     Query(params): Query<HashMap<String, String>>,
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
 ) -> AppResult<Json<HostMatchResponse>> {
+    // AI_CANONNAME vaut 2 sur Linux (glibc et musl) : l'image est Debian.
+    // getaddrinfo renvoie alors le nom canonique final dans le premier
+    // résultat, ce qui suffit à dire « un CNAME est passé par là ».
+    const AI_CANONNAME: i32 = 2;
     // L'inventaire des machines décrit l'infrastructure : humains seulement,
     // aucun scope de jeton ne le couvre.
     require_human(&auth_user)?;
@@ -6451,10 +6466,6 @@ async fn match_hostname(
         ));
     }
 
-    // AI_CANONNAME vaut 2 sur Linux (glibc et musl) : l'image est Debian.
-    // getaddrinfo renvoie alors le nom canonique final dans le premier
-    // résultat, ce qui suffit à dire « un CNAME est passé par là ».
-    const AI_CANONNAME: i32 = 2;
     let lookup_name = resolved.clone();
     let lookup = tokio::task::spawn_blocking(move || {
         let hints = dns_lookup::AddrInfoHints {
@@ -6466,7 +6477,7 @@ async fn match_hostname(
             let mut ips: Vec<IpAddr> = Vec::new();
             for entry in iter.flatten() {
                 if canonical.is_none() {
-                    canonical = entry.canonname.clone();
+                    canonical.clone_from(&entry.canonname);
                 }
                 let ip = entry.sockaddr.ip();
                 if !ips.contains(&ip) {
@@ -6584,10 +6595,8 @@ async fn download_root_ca(
 
     let prefix = organization_filename_prefix(&organization);
     let filename = match platform.as_str() {
-        "windows" => format!("{prefix}-root-ca.cer"),
-        "macos" => format!("{prefix}-root-ca.pem"),
-        "linux" => format!("{prefix}-root-ca.pem"),
-        "ios" => format!("{prefix}-root-ca.cer"),
+        "windows" | "ios" => format!("{prefix}-root-ca.cer"),
+        "macos" | "linux" => format!("{prefix}-root-ca.pem"),
         "android" => format!("{prefix}-root-ca.crt"),
         _ => {
             return Err(AppError::Validation(
@@ -6628,8 +6637,7 @@ async fn list_applications(
     // le remontre, ce qui est le seul moyen de le réactiver.
     let include_retired = params
         .get("include_retired")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
+        .is_some_and(|v| v == "true" || v == "1");
     let rows = sqlx::query_as::<_, ApplicationRecord>(
         "SELECT id, slug, name, default_cert_path, default_key_path, default_chain_path, \
          default_config_dir, default_reload_command, config_example, notes, expected_cert_format, \
@@ -7268,7 +7276,7 @@ async fn list_host_applications(
 /// - le certificat : il faut le rôle de gestion TLS, et ce doit être une
 ///   feuille non révoquée — jamais la clé d'une CA intermédiaire ;
 /// - l'identifiant : il doit avoir été attaché à cette machine (par un
-///   full_admin, voir `create_host_credential`), sauf pour un full_admin.
+///   `full_admin`, voir `create_host_credential`), sauf pour un `full_admin`.
 ///
 /// `None` signifie « pas de changement sur ce champ » : rien n'est vérifié.
 async fn ensure_deploy_binding_allowed(
@@ -7387,6 +7395,18 @@ async fn update_host_application(
     auth_user: AuthenticatedUser,
     Json(payload): Json<UpdateHostApplicationRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    // PATCH semantics, spelled out because the two "empty" cases mean opposite
+    // things: a field the caller did not send is left alone, while a field sent
+    // blank is an explicit request to clear it. Without the second case an
+    // operator can never undo a path — they blank the box, save, and the old
+    // value silently returns.
+    fn patch_field(sent: Option<String>, existing: Option<String>) -> Option<String> {
+        match sent {
+            Some(v) if v.trim().is_empty() => None,
+            Some(v) => Some(v),
+            None => existing,
+        }
+    }
     payload
         .validate()
         .map_err(|e| AppError::Validation(crate::errors::message_validation(&e)))?;
@@ -7407,19 +7427,6 @@ async fn update_host_application(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
-
-    // PATCH semantics, spelled out because the two "empty" cases mean opposite
-    // things: a field the caller did not send is left alone, while a field sent
-    // blank is an explicit request to clear it. Without the second case an
-    // operator can never undo a path — they blank the box, save, and the old
-    // value silently returns.
-    fn patch_field(sent: Option<String>, existing: Option<String>) -> Option<String> {
-        match sent {
-            Some(v) if v.trim().is_empty() => None,
-            Some(v) => Some(v),
-            None => existing,
-        }
-    }
 
     let previous_tls_key_id = existing.tls_key_id.clone();
     let previous_credential_id = existing.credential_id.clone();
@@ -7691,7 +7698,7 @@ async fn set_tls_auto_renew(
     if !can_manage_tls(&auth_user.role) {
         return Err(AppError::Forbidden);
     }
-    let days = payload.renew_days_before.unwrap_or(30) as i32;
+    let days = i32::try_from(payload.renew_days_before.unwrap_or(30)).unwrap_or(30);
     let affected = sqlx::query(
         "UPDATE tls_keys SET auto_renew = ?, renew_days_before = ? WHERE id = ? AND cert_level = 'leaf'",
     )
@@ -7841,7 +7848,7 @@ fn server_default_network() -> Option<(u8, u8, u8)> {
             let o = v4.octets();
             Some((o[0], o[1], o[2]))
         }
-        _ => None,
+        std::net::IpAddr::V6(_) => None,
     }
 }
 
@@ -7856,7 +7863,7 @@ async fn scan_network(
     if !can_manage_machines(&auth_user.role) {
         return Err(AppError::Forbidden);
     }
-    let port = payload.port.unwrap_or(443).clamp(1, 65535) as u16;
+    let port = u16::try_from(payload.port.unwrap_or(443).clamp(1, 65535)).unwrap_or(443);
 
     let (a, b, c) = match payload
         .cidr
@@ -7948,7 +7955,7 @@ async fn scan_network(
 }
 
 /// Best-effort hostname discovery: reverse DNS, then the TLS certificate's CN/SAN
-/// (handy since we probe TLS ports), then a NetBIOS node-status query for Windows hosts.
+/// (handy since we probe TLS ports), then a `NetBIOS` node-status query for Windows hosts.
 async fn guess_hostname(ip: std::net::Ipv4Addr, port: u16) -> Option<String> {
     if let Ok(Some(h)) =
         tokio::task::spawn_blocking(move || dns_lookup::lookup_addr(&std::net::IpAddr::V4(ip)).ok())
@@ -7983,15 +7990,14 @@ fn tls_cert_hostname(ip: std::net::Ipv4Addr, port: u16) -> Option<String> {
     let stream = connector.connect(&ip.to_string(), tcp).ok()?;
     let cert = stream.ssl().peer_certificate()?;
     if let Some(entry) = cert.subject_name().entries_by_nid(Nid::COMMONNAME).next() {
-        if let Ok(s) = entry.data().as_utf8() {
-            let v = s.to_string();
+        if let Ok(v) = entry.data().to_string() {
             if !v.is_empty() && !v.contains('*') {
                 return Some(v);
             }
         }
     }
     if let Some(sans) = cert.subject_alt_names() {
-        for san in sans.iter() {
+        for san in &sans {
             if let Some(d) = san.dnsname() {
                 if !d.contains('*') {
                     return Some(d.to_string());
@@ -8126,8 +8132,7 @@ async fn backup_run(
     }
     let skip = read_setting_value(&state, "backup_skip_unchanged")
         .await
-        .map(|v| v == "true")
-        .unwrap_or(true);
+        .is_none_or(|v| v == "true");
     let retention = read_setting_value(&state, "backup_retention")
         .await
         .and_then(|v| v.parse::<usize>().ok())
@@ -8183,13 +8188,12 @@ async fn get_backup_settings(
         .unwrap_or_else(|| "none".to_string());
     let has_passphrase = read_setting_value(&state, "backup_passphrase_enc")
         .await
-        .map(|v| !v.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|v| !v.is_empty());
     Ok(Json(json!({
-        "enabled": read_setting_value(&state, "backup_enabled").await.map(|v| v == "true").unwrap_or(false),
+        "enabled": read_setting_value(&state, "backup_enabled").await.is_some_and(|v| v == "true"),
         "frequency_hours": read_setting_value(&state, "backup_frequency_hours").await.and_then(|v| v.parse::<i64>().ok()).unwrap_or(24),
         "retention": read_setting_value(&state, "backup_retention").await.and_then(|v| v.parse::<i64>().ok()).unwrap_or(5),
-        "skip_unchanged": read_setting_value(&state, "backup_skip_unchanged").await.map(|v| v == "true").unwrap_or(true),
+        "skip_unchanged": read_setting_value(&state, "backup_skip_unchanged").await.is_none_or(|v| v == "true"),
         "encryption_mode": encryption_mode,
         "has_passphrase": has_passphrase,
     })))
@@ -8231,13 +8235,11 @@ async fn save_backup_settings(
         && payload
             .passphrase
             .as_deref()
-            .map(|p| p.trim().is_empty())
-            .unwrap_or(true)
+            .is_none_or(|p| p.trim().is_empty())
     {
         let existing = read_setting_value(&state, "backup_passphrase_enc")
             .await
-            .map(|v| !v.is_empty())
-            .unwrap_or(false);
+            .is_some_and(|v| !v.is_empty());
         if !existing {
             return Err(AppError::Validation(
                 "set a backup passphrase before enabling passphrase encryption".to_string(),
@@ -8270,7 +8272,7 @@ async fn save_backup_settings(
 /// Reads the remote-destination settings for a `prefix` as JSON (no secrets).
 async fn remote_settings_json(state: &AppState, prefix: &str) -> serde_json::Value {
     let k = |s: &str| format!("{prefix}_{s}");
-    let has = |v: Option<String>| v.map(|s| !s.is_empty()).unwrap_or(false);
+    let has = |v: Option<String>| v.is_some_and(|s| !s.is_empty());
     json!({
         "dest_type": read_setting_value(state, &k("dest_type")).await.unwrap_or_else(|| "local".to_string()),
         "remote_path": read_setting_value(state, &k("remote_path")).await.unwrap_or_default(),
@@ -8542,7 +8544,8 @@ async fn generate_deploy_html(state: &AppState) -> AppResult<String> {
                 url = html_escape(&url)
             )
         };
-        sections.push_str(&format!(
+        let _ = write!(
+            sections,
             "<section class=\"ca\">\n<h2>{cn}</h2>\n\
              <p><a class=\"btn\" download=\"{file}\" href=\"data:application/x-pem-file;base64,{b64}\">Download root certificate ({file})</a></p>\n\
              {crl_line}\n\
@@ -8560,7 +8563,7 @@ async fn generate_deploy_html(state: &AppState) -> AppResult<String> {
             b64 = b64,
             crl_line = crl_line,
             pem = html_escape(pem),
-        ));
+        );
     }
     if roots.is_empty() {
         sections.push_str("<p>No root certificate authority has been created yet.</p>");
@@ -8882,7 +8885,7 @@ async fn create_certbot_config(
     .bind(payload.staging.unwrap_or(false))
     .bind(&payload.live_cert_path)
     .bind(payload.auto_renew.unwrap_or(true))
-    .bind(payload.renew_days_before.unwrap_or(30) as i32)
+    .bind(i32::try_from(payload.renew_days_before.unwrap_or(30)).unwrap_or(30))
     .bind(&auth_user.username)
     .bind(now)
     .bind(now)
@@ -9025,6 +9028,7 @@ async fn export_ssh_ca_public(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
 ) -> AppResult<axum::response::Response> {
+    use axum::response::IntoResponse;
     authorize(&auth_user, "ca:read", true)?;
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT ca_type, public_key FROM ssh_cas WHERE id = ?")
@@ -9032,8 +9036,6 @@ async fn export_ssh_ca_public(
             .fetch_optional(&state.pool)
             .await?;
     let (ca_type, public_key) = row.ok_or(AppError::NotFound)?;
-
-    use axum::response::IntoResponse;
     let filename = format!("akamana_ssh_{ca_type}_ca.pub");
     Ok((
         [
@@ -9112,6 +9114,10 @@ async fn rotate_ssh_ca(
     })))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "fonction longue antérieure aux portes strictes ; découpage à faire à part (comportement inchangé)"
+)]
 async fn issue_ssh_certificate(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -9195,7 +9201,7 @@ async fn issue_ssh_certificate(
     let ca_private = decrypt_secret(&state.cfg, &ca.private_key_enc)?;
 
     // Random 63-bit serial (BIGINT UNSIGNED-safe, non-zero).
-    let serial: u64 = (Uuid::new_v4().as_u128() as u64) >> 1 | 1;
+    let serial: u64 = (Uuid::new_v4().as_u64_pair().1 >> 1) | 1;
 
     let critical_options: Vec<(String, String)> = payload
         .critical_options
@@ -9579,7 +9585,7 @@ mod tests {
     fn copies_of_copies_get_numbered_until_one_is_free() {
         let taken: HashSet<String> = ["nginx-copy", "nginx-copy-2", "nginx-copy-3"]
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         assert_eq!(next_free_slug("nginx", &taken), "nginx-copy-4");
     }
@@ -9606,7 +9612,7 @@ mod tests {
         else {
             panic!("dates de test invalides");
         };
-        let v = tls_detail_json(TlsDetail {
+        let v = tls_detail_json(&TlsDetail {
             id: "943d5b5a".into(),
             common_name: "ai.apalala.be".into(),
             cert_pem: "PEM".into(),
@@ -9629,7 +9635,7 @@ mod tests {
         else {
             panic!("dates de test invalides");
         };
-        let v = tree_leaf_json((
+        let v = tree_leaf_json(&(
             "id-1".into(),
             "ai.apalala.be".into(),
             "FFEE01".into(),

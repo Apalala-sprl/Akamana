@@ -1,7 +1,7 @@
-//! WebAuthn (passkey) support.
+//! `WebAuthn` (passkey) support.
 //!
 //! Passkeys are **opt-in**: a relying-party id and origin cannot be guessed
-//! safely, and WebAuthn only works over HTTPS (or `localhost`), so the feature
+//! safely, and `WebAuthn` only works over HTTPS (or `localhost`), so the feature
 //! stays off until an operator sets `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGIN`. Every
 //! entry point calls [`instance`], which returns a `Validation` error carrying
 //! setup instructions when the feature is not configured.
@@ -53,10 +53,10 @@ pub fn instance() -> AppResult<Webauthn> {
         .map_err(|e| AppError::Internal(format!("WebAuthn relying party build failed: {e}")))
 }
 
-/// WebAuthn ceremonies fail for plenty of benign reasons (user cancelled, wrong
+/// `WebAuthn` ceremonies fail for plenty of benign reasons (user cancelled, wrong
 /// authenticator, replayed challenge). Surface them as authentication failures
 /// rather than 500s, and keep the library's detail in the log only.
-pub fn ceremony_error(context: &str, err: WebauthnError) -> AppError {
+pub fn ceremony_error(context: &str, err: &WebauthnError) -> AppError {
     tracing::warn!("webauthn_{context}_failed: {err}");
     // Une passkey remplace ici mot de passe ET second facteur : le tier
     // « Passkey » de webauthn-rs exige donc que l'authentificateur vérifie
@@ -87,8 +87,7 @@ pub fn describe_assertion(credential: &PublicKeyCredential) -> String {
     let counter = data
         .get(33..37)
         .and_then(|b| b.try_into().ok())
-        .map(u32::from_be_bytes)
-        .unwrap_or(0);
+        .map_or(0, u32::from_be_bytes);
     format!(
         "cred_id={} user_present={} user_verified={} backup_eligible={} backup_state={} counter={}",
         credential.id,

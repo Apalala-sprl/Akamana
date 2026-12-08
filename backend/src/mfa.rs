@@ -8,6 +8,7 @@
 use crate::errors::{AppError, AppResult};
 use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
 use rand::RngCore;
+use std::fmt::Write as _;
 
 const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -56,7 +57,7 @@ pub fn base32_decode(input: &str) -> Option<Vec<u8>> {
             continue;
         }
         let upper = ch.to_ascii_uppercase() as u8;
-        let idx = BASE32_ALPHABET.iter().position(|&c| c == upper)? as u32;
+        let idx = u32::try_from(BASE32_ALPHABET.iter().position(|&c| c == upper)?).ok()?;
         bits = (bits << 5) | idx;
         nbits += 5;
         if nbits >= 8 {
@@ -138,7 +139,9 @@ pub fn verified_totp_step(secret_b32: &str, code: &str, unix_time: u64) -> Optio
 
     let mut matched: Option<u64> = None;
     for delta in -TOTP_SKEW_STEPS..=TOTP_SKEW_STEPS {
-        let Some(shifted) = unix_time.checked_add_signed(delta * TOTP_STEP_SECONDS as i64) else {
+        let Some(shifted) =
+            unix_time.checked_add_signed(delta * i64::try_from(TOTP_STEP_SECONDS).unwrap_or(30))
+        else {
             continue;
         };
         let Ok(candidate) = totp_code_at(secret_b32, shifted) else {
@@ -171,7 +174,9 @@ fn percent_encode(input: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
                 out.push(char::from(*byte));
             }
-            _ => out.push_str(&format!("%{byte:02X}")),
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
         }
     }
     out
@@ -199,7 +204,7 @@ pub fn generate_recovery_codes(count: usize) -> Vec<String> {
 pub fn normalize_recovery_code(input: &str) -> String {
     input
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }
@@ -223,11 +228,11 @@ mod tests {
         let secret = base32_encode(b"12345678901234567890");
         assert_eq!(totp_code_at(&secret, 59).ok().as_deref(), Some("287082"));
         assert_eq!(
-            totp_code_at(&secret, 1111111109).ok().as_deref(),
+            totp_code_at(&secret, 1_111_111_109).ok().as_deref(),
             Some("081804")
         );
         assert_eq!(
-            totp_code_at(&secret, 1234567890).ok().as_deref(),
+            totp_code_at(&secret, 1_234_567_890).ok().as_deref(),
             Some("005924")
         );
     }
@@ -237,7 +242,7 @@ mod tests {
         let secret = base32_encode(b"12345678901234567890");
         // 59 and 89 are adjacent 30 s steps.
         assert!(verify_totp(&secret, "287082", 89));
-        assert!(!verify_totp(&secret, "287082", 1234567890));
+        assert!(!verify_totp(&secret, "287082", 1_234_567_890));
         assert!(!verify_totp(&secret, "abc", 59));
         assert!(!verify_totp(&secret, "", 59));
     }

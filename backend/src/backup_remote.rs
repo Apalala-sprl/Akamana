@@ -48,7 +48,7 @@ async fn read_setting(state: &AppState, key: &str) -> Option<String> {
 }
 
 /// Resolves the configured remote destination from `settings` for a given
-/// `prefix` (e.g. "backup", "crl", "deploy_html"). Secrets are KEK-decrypted.
+/// `prefix` (e.g. "backup", "crl", "`deploy_html`"). Secrets are KEK-decrypted.
 /// Returns `RemoteDest::None` when no remote is configured.
 pub async fn resolve_dest(state: &AppState, prefix: &str) -> Result<RemoteDest, AppError> {
     let k = |suffix: &str| format!("{prefix}_{suffix}");
@@ -79,31 +79,28 @@ pub async fn resolve_dest(state: &AppState, prefix: &str) -> Result<RemoteDest, 
             let remote_dir = read_setting(state, &k("sftp_remote_dir"))
                 .await
                 .unwrap_or_else(|| ".".to_string());
-            let auth = match read_setting(state, &k("sftp_auth")).await.as_deref() {
-                Some("key") => {
-                    let enc = read_setting(state, &k("sftp_private_key_enc"))
-                        .await
-                        .ok_or_else(|| {
-                            AppError::Validation("SFTP private key is not configured".to_string())
-                        })?;
-                    let private_key_pem = decrypt_secret(&state.cfg, &enc)?;
-                    let passphrase = match read_setting(state, &k("sftp_passphrase_enc")).await {
-                        Some(p) => Some(decrypt_secret(&state.cfg, &p)?),
-                        None => None,
-                    };
-                    SftpAuth::Key {
-                        private_key_pem,
-                        passphrase,
-                    }
+            let auth = if let Some("key") = read_setting(state, &k("sftp_auth")).await.as_deref() {
+                let enc = read_setting(state, &k("sftp_private_key_enc"))
+                    .await
+                    .ok_or_else(|| {
+                        AppError::Validation("SFTP private key is not configured".to_string())
+                    })?;
+                let private_key_pem = decrypt_secret(&state.cfg, &enc)?;
+                let passphrase = match read_setting(state, &k("sftp_passphrase_enc")).await {
+                    Some(p) => Some(decrypt_secret(&state.cfg, &p)?),
+                    None => None,
+                };
+                SftpAuth::Key {
+                    private_key_pem,
+                    passphrase,
                 }
-                _ => {
-                    let enc = read_setting(state, &k("sftp_password_enc"))
-                        .await
-                        .ok_or_else(|| {
-                            AppError::Validation("SFTP password is not configured".to_string())
-                        })?;
-                    SftpAuth::Password(decrypt_secret(&state.cfg, &enc)?)
-                }
+            } else {
+                let enc = read_setting(state, &k("sftp_password_enc"))
+                    .await
+                    .ok_or_else(|| {
+                        AppError::Validation("SFTP password is not configured".to_string())
+                    })?;
+                SftpAuth::Password(decrypt_secret(&state.cfg, &enc)?)
             };
             Ok(RemoteDest::Sftp(SftpConfig {
                 host,
@@ -124,12 +121,15 @@ struct BackupSshHandler {
     seen: crate::ssh_hostkey::SeenHostKey,
 }
 
-#[async_trait::async_trait]
 impl client::Handler for BackupSshHandler {
     type Error = russh::Error;
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "signature imposée par le trait russh::client::Handler (fn async)"
+    )]
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh_keys::key::PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         self.seen.record(server_public_key);
         Ok(true)
@@ -157,17 +157,27 @@ async fn sftp_connect(
             private_key_pem,
             passphrase,
         } => {
-            let key = russh_keys::decode_secret_key(private_key_pem, passphrase.as_deref())
+            let key = russh::keys::decode_secret_key(private_key_pem, passphrase.as_deref())
                 .map_err(|e| AppError::Validation(format!("invalid SFTP private key: {e}")))?;
-            handle
-                .authenticate_publickey(&cfg.username, Arc::new(key))
+            let hash = handle
+                .best_supported_rsa_hash()
                 .await
                 .map_err(|e| AppError::Remote(format!("SFTP key auth error: {e}")))?
+                .flatten();
+            handle
+                .authenticate_publickey(
+                    &cfg.username,
+                    russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                )
+                .await
+                .map_err(|e| AppError::Remote(format!("SFTP key auth error: {e}")))?
+                .success()
         }
         SftpAuth::Password(pw) => handle
             .authenticate_password(&cfg.username, pw)
             .await
-            .map_err(|e| AppError::Remote(format!("SFTP password auth error: {e}")))?,
+            .map_err(|e| AppError::Remote(format!("SFTP password auth error: {e}")))?
+            .success(),
     };
     if !authenticated {
         return Err(AppError::Validation(
@@ -227,7 +237,12 @@ async fn push_sftp(
         let mut names: Vec<String> = entries
             .into_iter()
             .map(|e| e.file_name())
-            .filter(|n| n.starts_with(BACKUP_PREFIX) && !n.ends_with(".sig"))
+            .filter(|n| {
+                n.starts_with(BACKUP_PREFIX)
+                    && !std::path::Path::new(n)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("sig"))
+            })
             .collect();
         names.sort();
         names.reverse();
@@ -254,7 +269,12 @@ fn push_path(dir: &str, filename: &str, data: &[u8], retention: usize) -> Result
         let mut names: Vec<String> = entries
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.starts_with(BACKUP_PREFIX) && !n.ends_with(".sig"))
+            .filter(|n| {
+                n.starts_with(BACKUP_PREFIX)
+                    && !std::path::Path::new(n)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("sig"))
+            })
             .collect();
         names.sort();
         names.reverse();

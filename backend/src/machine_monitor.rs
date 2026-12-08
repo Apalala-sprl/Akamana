@@ -281,7 +281,7 @@ fn scan_tls_port(
     let trust = assess_trust(&leaf, &sent_chain, sni_host, managed_cas);
 
     let now = Utc::now().naive_utc();
-    let days = not_after.map(|d| (d - now).num_days()).unwrap_or(0);
+    let days = not_after.map_or(0, |d| (d - now).num_days());
     let status = if let Some(not_after) = not_after {
         if not_after < now {
             "expired"
@@ -297,8 +297,7 @@ fn scan_tls_port(
     let tls_version = ssl.version_str().to_string();
     let cipher_name = ssl
         .current_cipher()
-        .map(|c| c.name().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
+        .map_or_else(|| "unknown".to_string(), |c| c.name().to_string());
     let diagnostic = if status == "expired" {
         format!(
             "Certificate expired {} day(s) ago. TLS {tls_version}, cipher {cipher_name}.",
@@ -462,19 +461,16 @@ fn enumerate_tls_support(host: &str, sni_host: &str, port: i32) -> serde_json::V
     let socket = format!("{host}:{port}");
     let mut out = Vec::new();
     for (ver, label) in versions {
-        let addr = match socket.to_socket_addrs().ok().and_then(|mut a| a.next()) {
-            Some(a) => a,
-            None => continue,
+        let Some(addr) = socket.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+            continue;
         };
-        let tcp = match TcpStream::connect_timeout(&addr, StdDuration::from_secs(5)) {
-            Ok(t) => t,
-            Err(_) => continue,
+        let Ok(tcp) = TcpStream::connect_timeout(&addr, StdDuration::from_secs(5)) else {
+            continue;
         };
         let _ = tcp.set_read_timeout(Some(StdDuration::from_secs(5)));
         let _ = tcp.set_write_timeout(Some(StdDuration::from_secs(5)));
-        let mut builder = match SslConnector::builder(SslMethod::tls()) {
-            Ok(b) => b,
-            Err(_) => continue,
+        let Ok(mut builder) = SslConnector::builder(SslMethod::tls()) else {
+            continue;
         };
         builder.set_verify(SslVerifyMode::NONE);
         let _ = builder.set_min_proto_version(Some(ver));
@@ -533,8 +529,7 @@ fn x509_name_to_string(name: &X509NameRef) -> String {
         let key = entry.object().nid().short_name().unwrap_or("?");
         let value = entry
             .data()
-            .as_utf8()
-            .map(|v| v.to_string())
+            .to_string()
             .unwrap_or_else(|_| "<binary>".to_string());
         parts.push(format!("{key}={value}"));
     }
@@ -650,7 +645,7 @@ async fn send_email_alert(recipient_csv: &str, payload: &serde_json::Value) -> a
     let mut builder = Message::builder().from(smtp_from.parse()?);
     for recipient in recipient_csv
         .split(',')
-        .map(|v| v.trim())
+        .map(str::trim)
         .filter(|v| !v.is_empty())
     {
         builder = builder.to(recipient.parse()?);
@@ -666,7 +661,7 @@ async fn send_email_alert(recipient_csv: &str, payload: &serde_json::Value) -> a
         .unwrap_or("unknown-host");
     let port = payload
         .get("port")
-        .and_then(|v| v.as_i64())
+        .and_then(serde_json::Value::as_i64)
         .unwrap_or_default();
     let message = builder
         .subject(format!("[Akamana] TLS alert ({status}) {host}:{port}"))
@@ -769,8 +764,9 @@ async fn any_other_host_reachable(state: &AppState, current_machine_id: &str) ->
                 .to_socket_addrs()
                 .ok()
                 .and_then(|mut addrs| addrs.next())
-                .map(|addr| TcpStream::connect_timeout(&addr, StdDuration::from_secs(5)).is_ok())
-                .unwrap_or(false)
+                .is_some_and(|addr| {
+                    TcpStream::connect_timeout(&addr, StdDuration::from_secs(5)).is_ok()
+                })
         })
         .await
         .unwrap_or(false);

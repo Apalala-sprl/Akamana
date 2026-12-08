@@ -249,7 +249,7 @@ struct AcmeConfig {
     valid_days: i64,
 }
 
-/// ACME ne répond que si un full_admin l'a activé et a choisi l'autorité qui
+/// ACME ne répond que si un `full_admin` l'a activé et a choisi l'autorité qui
 /// signe : rien ne s'émet par surprise après une mise à jour.
 async fn load_config(state: &AppState) -> AcmeResult<AcmeConfig> {
     let disabled = || Problem::new(StatusCode::NOT_FOUND, "malformed", DISABLED);
@@ -714,7 +714,7 @@ fn csr_names(req: &X509Req) -> AcmeResult<(Option<String>, Vec<String>)> {
         .subject_name()
         .entries_by_nid(Nid::COMMONNAME)
         .next()
-        .and_then(|e| e.data().as_utf8().ok())
+        .and_then(|e| e.data().to_string().ok())
         .and_then(|s| normalize_name(&s));
     let mut sans: Vec<String> = Vec::new();
     // OpenSSL ne sait lire les noms alternatifs que sur un certificat : les
@@ -760,7 +760,7 @@ fn csr_names(req: &X509Req) -> AcmeResult<(Option<String>, Vec<String>)> {
 /// Type et taille de la clé d'une CSR, sous les libellés d'Akamana. Refuse
 /// une clé trop faible ou d'un type inattendu.
 fn csr_key_profile(key: &PKey<Public>) -> AcmeResult<(&'static str, i32)> {
-    let bits = key.bits() as i32;
+    let bits = i32::try_from(key.bits()).unwrap_or(i32::MAX);
     let weak = |what: &str| Problem::new(StatusCode::BAD_REQUEST, "badCSR", what.to_string());
     match key.id() {
         Id::RSA if bits >= 2048 => Ok(("rsa", bits)),
@@ -1595,7 +1595,7 @@ struct SaveSettings {
 }
 
 /// Activer ACME, c'est autoriser des machines à faire signer des certificats
-/// par une autorité : réservé au full_admin connecté.
+/// par une autorité : réservé au `full_admin` connecté.
 async fn save_settings(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
@@ -1665,10 +1665,6 @@ async fn list_eab_keys(
     State(state): State<AppState>,
     auth_user: AuthenticatedUser,
 ) -> AppResult<Json<Value>> {
-    require_human(&auth_user)?;
-    if !can_manage_tls(&auth_user.role) {
-        return Err(AppError::Forbidden);
-    }
     type Row = (
         String,
         String,
@@ -1681,6 +1677,10 @@ async fn list_eab_keys(
         Option<chrono::NaiveDateTime>,
         i64,
     );
+    require_human(&auth_user)?;
+    if !can_manage_tls(&auth_user.role) {
+        return Err(AppError::Forbidden);
+    }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT k.id, k.name, k.machine_id, m.hostname, k.allowed_names_json, k.created_by, k.created_at, k.last_used_at, k.revoked_at, \
          (SELECT COUNT(*) FROM acme_accounts a WHERE a.eab_key_id = k.id AND a.status = 'valid') \
@@ -1923,6 +1923,7 @@ mod tests {
         stack::Stack,
         x509::{extension::SubjectAlternativeName, X509NameBuilder, X509ReqBuilder},
     };
+    use std::fmt::Write as _;
 
     fn p256() -> PKey<Private> {
         let group = match EcGroup::from_curve_name(Nid::X9_62_PRIME256V1) {
@@ -1942,9 +1943,8 @@ mod tests {
             Err(e) => panic!("ec: {e}"),
         };
         let group = ec.group();
-        let (mut x, mut y) = match (BigNum::new(), BigNum::new()) {
-            (Ok(x), Ok(y)) => (x, y),
-            _ => panic!("bignum"),
+        let (Ok(mut x), Ok(mut y)) = (BigNum::new(), BigNum::new()) else {
+            panic!("bignum")
         };
         let mut ctx = match openssl::bn::BigNumContext::new() {
             Ok(c) => c,
@@ -2016,7 +2016,7 @@ mod tests {
     }
 
     fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+        list.iter().map(std::string::ToString::to_string).collect()
     }
 
     #[test]
@@ -2228,7 +2228,10 @@ mod tests {
             Ok(m) => m,
             Err(e) => panic!("hmac: {e:?}"),
         };
-        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = mac.iter().fold(String::new(), |mut acc, b| {
+            let _ = write!(acc, "{b:02x}");
+            acc
+        });
         assert_eq!(
             hex,
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"

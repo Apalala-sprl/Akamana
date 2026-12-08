@@ -105,7 +105,7 @@ served), HSM integration, multi-tenant isolation, internet exposure.
 | NFR-REL-2 | Background task failures logged, never crash the process | ✅ |
 | NFR-OPS-1 | Single container + DB; env-only config; interactive installer; Docker/Podman rootless | ✅ |
 | NFR-OPS-2 | Machine-readable OpenAPI for automation | 🟡 covers the token-facing subset (10 paths) only |
-| NFR-QUA-1 | Lint gates: `cargo fmt --check`, `clippy -D warnings`, `unwrap/expect` denied; `cargo audit`; SonarQube in CI | ✅ `.gitea/workflows/sonarqube.yml` |
+| NFR-QUA-1 | Lint gates: `cargo fmt --check`, `clippy -D warnings -D clippy::pedantic`, `unwrap/expect` denied; `cargo audit`; `cargo deny`; gitleaks; coverage ratchet in CI | ✅ `portes` job in `.gitea/workflows/build-deploy.yml` (rust-ci image) |
 | NFR-QUA-2 | Automated tests (unit/integration) | ❌ none in-tree |
 | NFR-PERF-1 | List endpoints paginated (default 200, max 1000) | ✅ |
 
