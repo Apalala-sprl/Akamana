@@ -18,3 +18,5 @@ cc8f61e0e1fb1f41849bb3da4a68c741497ddcf6:web/app.js:curl-auth-header:2358
 # Clés OpenSSH jetables générées par ssh-keygen pour les tests de analyze_ssh_certificate ; ne protègent rien.
 5204879d930829cee861ee165e5f68808fc89221:backend/src/crypto.rs:private-key:1625
 5204879d930829cee861ee165e5f68808fc89221:backend/src/crypto.rs:private-key:1632
+# Ancien commentaire de ce fichier, qui citait la forme de l'option -u de curl : aucun secret.
+c5a07338e39f96877364b149a9eddec06f285ff4:.gitleaksignore:curl-auth-user:4
