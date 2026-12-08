@@ -1,7 +1,7 @@
 # Faux positifs gitleaks vérifiés le 2026-12-08 (valeurs non affichées), décision d'Emmanuel.
 # Un vrai secret ne s'ignore jamais ici : il se révoque.
 #
-# curl -u "$VAR:" dans l'ancien workflow SonarQube (supprimé) : référence à un secret Gitea,
+# Option -u de curl suivie d'une variable dans l'ancien workflow SonarQube (supprimé) : référence à un secret Gitea,
 # aucune valeur en clair.
 e6e71a761bb5a32c60c22af51406f1f80fe925f9:.gitea/workflows/sonarqube.yml:curl-auth-user:52
 e6e71a761bb5a32c60c22af51406f1f80fe925f9:.gitea/workflows/sonarqube.yml:curl-auth-user:57
